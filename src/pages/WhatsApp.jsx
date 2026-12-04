@@ -82,6 +82,10 @@ export default function WhatsApp() {
   const [mexendo, setMexendo] = useState('')
   const [confirmarDesconectar, setConfirmarDesconectar] = useState(false)
   const numeroAtual = numeros?.numeros?.find((n) => n.instancia === numero) ?? null
+  // Olhando o número da empresa ou de outra pessoa — conectar, reconectar ou
+  // desconectar ali vale para todos que o usam.
+  const numeroAlheio = !!numeroAtual && !numeroAtual.meu
+  const semNumeroProprio = !!numeros && !numeros.meu
 
   // O estado da conexão: ao abrir a tela e a cada 5 minutos (ver
   // useConexaoWhatsapp). Cada verificação também regrava o webhook.
@@ -160,25 +164,34 @@ export default function WhatsApp() {
   // outra aba ou em outro computador. Sem isto, só no F5.
   useEffect(() => assinarCrm(recarregar), [])
 
-  // Quais números esta pessoa pode usar, e qual fica em uso. O escolhido da
-  // última vez vale enquanto ela ainda puder usá-lo; senão, o próprio número, e
-  // a gestão sem número próprio fica no da empresa.
-  async function carregarNumeros() {
+  // Quais números esta pessoa pode usar, e qual fica em uso.
+  //
+  // AO ABRIR A TELA, SEMPRE O PRÓPRIO NÚMERO. Antes valia o escolhido da última
+  // vez, e quem da gestão tinha olhado o número da empresa voltava nele. Aí o
+  // botão "Conectar o número" pareava o celular da pessoa NA INSTÂNCIA DA
+  // EMPRESA, e o número mudava para todo mundo. Trocar para o da empresa (ou o
+  // de outra pessoa) continua possível, mas só dura até a próxima abertura.
+  //
+  // `inicio`: true só na primeira carga. Depois (ao fechar o QR, reiniciar…)
+  // o número que a pessoa escolheu nesta visita continua valendo.
+  async function carregarNumeros(inicio = false) {
     try {
       const dados = await numerosWhatsapp()
       setNumeros(dados)
       const lista = dados?.numeros ?? []
       const valido = lista.some((n) => n.instancia === numeroEmUso())
-      const escolhido = valido
-        ? numeroEmUso()
-        : (dados?.meu ?? lista.find((n) => n.empresa)?.instancia ?? lista[0]?.instancia ?? '')
+      const escolhido = inicio && dados?.meu
+        ? dados.meu
+        : valido
+          ? numeroEmUso()
+          : (dados?.meu ?? lista.find((n) => n.empresa)?.instancia ?? lista[0]?.instancia ?? '')
       if (escolhido !== numeroEmUso()) usarNumero(escolhido)
       setNumero(escolhido)
     } catch (falha) {
       notificar(falha?.message || String(falha), 'erro')
     }
   }
-  useEffect(() => { carregarNumeros() }, [])
+  useEffect(() => { carregarNumeros(true) }, [])
 
   function escolherNumero(instancia) {
     usarNumero(instancia)
@@ -422,14 +435,28 @@ export default function WhatsApp() {
           <span className="min-w-0 flex-1">{problema.texto}</span>
           {/* Conectar só faz sentido quando a Evolution respondeu. Se nem ela
               responde (token trocado, servidor fora), o QR não viria. */}
+          {/* O botão principal é sempre o do PRÓPRIO número. Reconectar o de
+              outra pessoa ou o da empresa fica como segunda opção, dizendo de
+              quem ele é — ler o QR ali troca o celular daquele número para
+              todos que o usam. */}
           {problema.semNumero ? (
             <Button className="shrink-0" onClick={() => setConectando({ novo: true })}>
               Conectar o meu número
             </Button>
           ) : !conexao.indisponivel && (
-            <Button className="shrink-0" onClick={() => setConectando({ instancia: numero })}>
-              {conexao.conectado ? 'Reconectar o número' : 'Conectar o número'}
-            </Button>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {numeroAlheio && semNumeroProprio && (
+                <Button onClick={() => setConectando({ novo: true })}>Conectar o meu número</Button>
+              )}
+              <Button
+                variant={numeroAlheio && semNumeroProprio ? 'secondary' : undefined}
+                onClick={() => setConectando({ instancia: numero })}
+              >
+                {numeroAlheio
+                  ? `${conexao.conectado ? 'Reconectar' : 'Conectar'} o número ${numeroAtual.empresa ? 'da Empresa' : `de ${numeroAtual.dono}`}`
+                  : (conexao.conectado ? 'Reconectar o meu número' : 'Conectar o meu número')}
+              </Button>
+            </div>
           )}
         </div>
       )}
@@ -438,6 +465,9 @@ export default function WhatsApp() {
         open={!!conectando}
         instancia={conectando?.instancia ?? ''}
         novo={!!conectando?.novo}
+        aviso={!conectando?.novo && numeroAlheio
+          ? `Este é o número ${numeroAtual.empresa ? 'da Empresa' : `de ${numeroAtual.dono}`}, usado por outras pessoas. Só leia o código com o celular dele — para usar o seu WhatsApp, feche e toque em "Conectar o meu número".`
+          : ''}
         onConectou={(estado) => {
           // O número recém-conectado passa a ser o em uso: foi para usá-lo que
           // a pessoa conectou.
@@ -461,6 +491,12 @@ export default function WhatsApp() {
             em "Sair" em Dispositivos conectados. As conversas continuam aqui, mas nada entra nem sai
             até alguém ler o QR de novo.
           </p>
+          {numeroAlheio && (
+            <p className="text-sm font-semibold text-red-600">
+              Este não é o seu número: é {numeroAtual.empresa ? 'o da Empresa' : `o de ${numeroAtual.dono}`}.
+              Desconectar aqui tira o WhatsApp de todos que atendem por ele.
+            </p>
+          )}
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setConfirmarDesconectar(false)}>Cancelar</Button>
             <Button variant="danger" onClick={desconectar}>Desconectar</Button>
@@ -722,6 +758,13 @@ export default function WhatsApp() {
               ? `Conectado${conexao.nome ? ` — ${conexao.nome}` : ''}`
               : (conexao.indisponivel ? 'Não foi possível verificar' : 'Desconectado')}
           </Badge>
+          {/* Quem está no número de outro e ainda não tem o seu: o convite
+              fica sempre à mão, e não só dentro de "Trocar número". */}
+          {semNumeroProprio && (
+            <button type="button" className={`${acaoDoNumero} !text-blue-600`} onClick={() => setConectando({ novo: true })}>
+              Conectar o meu número
+            </button>
+          )}
           {(numeros?.gestao || (numeros?.numeros?.length ?? 0) > 1) && (
             <button type="button" className={acaoDoNumero} onClick={() => setEscolhendo(true)}>
               Trocar número

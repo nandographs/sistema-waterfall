@@ -129,7 +129,9 @@ const EXPIROU = 'O código expirou sem ser lido. Gere outro para tentar de novo.
 
 // `instancia`: reconectar esse número. `novo`: conectar o PRÓPRIO celular de
 // quem está logado — se a pessoa ainda não tem número, ele nasce aqui.
-export function ModalConectar({ open, onClose, onConectou, instancia = '', novo = false }) {
+// `aviso`: dito em vermelho acima do QR — usado quando o número é de outra
+// pessoa ou da empresa, e ler o código troca o celular dele para todos.
+export function ModalConectar({ open, onClose, onConectou, instancia = '', novo = false, aviso = '' }) {
   const [qr, setQr] = useState(null)
   const [erro, setErro] = useState('')
   const [conectado, setConectado] = useState(null)
@@ -199,7 +201,7 @@ export function ModalConectar({ open, onClose, onConectou, instancia = '', novo 
   }, [open, tentativa, instancia, novo])
 
   return (
-    <Modal title="Conectar o número do WhatsApp" open={open} onClose={onClose}>
+    <Modal title={novo ? 'Conectar o seu WhatsApp' : 'Conectar o número do WhatsApp'} open={open} onClose={onClose}>
       {conectado ? (
         <div className="space-y-3">
           <p className="flex items-center gap-2 text-sm font-semibold text-green-600">
@@ -221,8 +223,14 @@ export function ModalConectar({ open, onClose, onConectou, instancia = '', novo 
         </div>
       ) : (
         <div className="space-y-4">
+          {aviso && (
+            <p className="flex items-start gap-2 text-sm font-semibold text-red-600">
+              <IconAlert size={16} className="mt-0.5 shrink-0" />
+              <span>{aviso}</span>
+            </p>
+          )}
           <ol className="list-decimal pl-5 space-y-1 text-sm text-slate-600">
-            <li>No celular do número novo, abra o WhatsApp.</li>
+            <li>{novo ? 'No SEU celular, abra o WhatsApp.' : 'No celular deste número, abra o WhatsApp.'}</li>
             <li>Toque em <strong>Configurações → Dispositivos conectados → Conectar dispositivo</strong>.</li>
             <li>Aponte a câmera para o código abaixo.</li>
           </ol>
