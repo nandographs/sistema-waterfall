@@ -35,3 +35,15 @@ verify_jwt = true
 # ainda confere se quem pediu é da gestão — ver functions/usuarios/index.ts.
 [functions.usuarios]
 verify_jwt = true
+
+# Agendar e cancelar mensagens. Exige login: agendar é usar o WhatsApp da
+# conversa, igual a enviar.
+[functions.wa-agendar]
+verify_jwt = true
+
+# O relógio que roda a cada 30 s. Quem chama é o pg_cron, de dentro do banco,
+# sem login nenhum — por isso não exige JWT. A porta é trancada por um segredo
+# guardado no Vault (header x-relogio-token), conferido na primeira linha. Ver
+# functions/wa-relogio/index.ts e sql/037_relogio_pg_cron.sql.
+[functions.wa-relogio]
+verify_jwt = false

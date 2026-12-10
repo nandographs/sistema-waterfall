@@ -1509,6 +1509,55 @@ export async function enviarMensagemWhatsapp({ conversaId, clienteId, numero, te
   return data
 }
 
+// ---- Mensagens agendadas (migração 036) ----
+//
+// O navegador só LÊ a tabela. Agendar e cancelar passam pela Edge Function
+// `wa-agendar`, que confere tudo no servidor; quem envia na hora marcada é o
+// relógio (`wa-relogio`). Por isso aqui não há cache: a lista é de uma conversa
+// só, pequena, e o Realtime avisa quando ela muda.
+
+// O que aparece acima do campo de texto: o que ainda vai sair e o que não saiu
+// nos últimos 7 dias. Enviada e cancelada somem — a enviada já está no chat.
+export async function carregarAgendadas(conversaId) {
+  if (!conversaId) return []
+  const desde = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
+  const { data, error } = await supabase
+    .from('mensagens_agendadas')
+    .select('id, texto, enviar_em, status, erro')
+    .eq('conversa_id', conversaId)
+    .or(`status.in.(pendente,enviando),and(status.eq.erro,enviar_em.gte.${desde})`)
+    .order('enviar_em', { ascending: true })
+  if (error) throw error
+  return data.map(paraApp)
+}
+
+// `quando`: o valor do campo de data e hora ("2026-11-27T14:30"), em Brasília.
+export async function agendarMensagem({ conversaId, texto, quando }) {
+  const { data, error } = await supabase.functions.invoke('wa-agendar', {
+    body: { acao: 'agendar', conversaId, texto, quando },
+  })
+  if (error) throw new Error(await motivoDaFuncao(error, 'não foi possível agendar'))
+  return paraApp(data.agendada)
+}
+
+export async function cancelarAgendada(id) {
+  const { error } = await supabase.functions.invoke('wa-agendar', { body: { acao: 'cancelar', id } })
+  if (error) throw new Error(await motivoDaFuncao(error, 'não foi possível cancelar'))
+}
+
+// Avisa quando uma agendada desta conversa muda (o relógio enviou, deu erro,
+// outra pessoa cancelou). Devolve a função de desligar.
+export function assinarAgendadas(conversaId, aoMudar) {
+  if (!conversaId) return () => {}
+  const canal = supabase
+    .channel(`agendadas-${crypto.randomUUID()}`)
+    .on('postgres_changes', {
+      event: '*', schema: 'public', table: 'mensagens_agendadas', filter: `conversa_id=eq.${conversaId}`,
+    }, () => aoMudar?.())
+    .subscribe()
+  return () => supabase.removeChannel(canal)
+}
+
 // O motivo real que a Edge Function devolveu, em vez do "non-2xx status code"
 // genérico do cliente do Supabase.
 async function motivoDaFuncao(error, padrao) {

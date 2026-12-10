@@ -5,7 +5,13 @@ import { rotuloRelativo, diaCurto, diaDoInstante, horaDoInstante } from '../lib/
 import { usuarioAtual } from '../lib/auth.js'
 import { Button, inputCls } from './ui.jsx'
 import { AvatarContato } from './Avatar.jsx'
-import { IconMais, IconCheck, IconFileText } from './icons.jsx'
+import { IconMais, IconCheck, IconFileText, IconClock, IconAlert, IconX } from './icons.jsx'
+import {
+  carregarAgendadas, agendarMensagem, cancelarAgendada, assinarAgendadas,
+} from '../data/repository.js'
+import {
+  proximaHoraCheia, paraCampoBrasilia, formatarBrasilia, validarAgendamento,
+} from '../../supabase/functions/_compartilhado/regras.js'
 
 // Foto do contato na conversa. O desenho é o `AvatarContato` (compartilhado com
 // os cartões do funil e a ficha do cliente); aqui só traduzimos uma conversa
@@ -165,11 +171,65 @@ function Balao({ mensagem }) {
         )}
         <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${saiu ? 'opacity-80' : 'text-slate-400'}`}>
           {mensagem.editadaEm && <span>editada ·</span>}
+          {/* Saiu sozinha, na hora marcada: o reloginho diz que ninguém apertou
+              Enviar naquele momento — útil quando o cliente responde "ué, você
+              me mandou às 7h?". */}
+          {mensagem.automacao === 'agendada' && (
+            <span title="Mensagem agendada" aria-label="Mensagem agendada" className="inline-flex">
+              <IconClock size={11} />
+            </span>
+          )}
           <span className="tnum">{horaDoInstante(mensagem.ocorridoEm)}</span>
           {saiu && <StatusEntrega status={mensagem.status} />}
         </div>
       </div>
     </div>
+  )
+}
+
+// As agendadas desta conversa, acima do campo de texto: o que ainda vai sair
+// (com Cancelar) e o que não saiu (com o motivo). A enviada some daqui porque já
+// aparece no chat, com o reloginho.
+function ListaDeAgendadas({ agendadas, onCancelar, cancelando }) {
+  if (!agendadas.length) return null
+  return (
+    <ul className="space-y-1.5" aria-label="Mensagens agendadas">
+      {agendadas.map((a) => {
+        const erro = a.status === 'erro'
+        return (
+          <li
+            key={a.id}
+            className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${
+              erro ? 'border-red-200 bg-red-50' : 'border-slate-200 bg-slate-100'
+            }`}
+          >
+            <span className={`mt-0.5 shrink-0 ${erro ? 'text-red-600' : 'text-slate-500'}`}>
+              {erro ? <IconAlert size={14} /> : <IconClock size={14} />}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-slate-800" title={a.texto}>{a.texto}</p>
+              <p className={`mt-0.5 ${erro ? 'font-semibold text-red-600' : 'text-slate-500'}`}>
+                {erro
+                  ? `Não saiu: ${a.erro || 'motivo desconhecido'}`
+                  : a.status === 'enviando'
+                    ? 'Saindo agora…'
+                    : <>Sai em <span className="tnum">{formatarBrasilia(a.enviarEm)}</span></>}
+              </p>
+            </div>
+            {a.status === 'pendente' && (
+              <button
+                type="button"
+                onClick={() => onCancelar(a)}
+                disabled={cancelando === a.id}
+                className="shrink-0 rounded-full px-2.5 py-1 font-semibold text-red-600 hover:bg-red-50 cursor-pointer disabled:opacity-40"
+              >
+                {cancelando === a.id ? 'Cancelando…' : 'Cancelar'}
+              </button>
+            )}
+          </li>
+        )
+      })}
+    </ul>
   )
 }
 
@@ -184,6 +244,83 @@ export default function ConversaWhatsApp({ conversa, onEnviar, aviso }) {
   const campoRef = useRef(null)
 
   const mensagens = conversa?.mensagens ?? []
+
+  // ---- Agendar ----
+  // Só conversa que já existe no banco pode ter agendada: a do rascunho (aberta
+  // pela ficha, sem nenhuma mensagem ainda) não tem id para ligar a linha.
+  const conversaId = conversa && !conversa.rascunho ? conversa.id : ''
+  const [agendando, setAgendando] = useState(false)
+  const [quando, setQuando] = useState('')
+  const [agendadas, setAgendadas] = useState([])
+  const [erroAgenda, setErroAgenda] = useState('')
+  const [salvando, setSalvando] = useState(false)
+  const [cancelando, setCancelando] = useState('')
+
+  useEffect(() => {
+    setAgendadas([])
+    setAgendando(false)
+    setErroAgenda('')
+    if (!conversaId) return undefined
+    let vivo = true
+    const recarregar = () =>
+      carregarAgendadas(conversaId)
+        .then((lista) => { if (vivo) setAgendadas(lista) })
+        .catch(() => { /* a lista é auxiliar: sem ela, a conversa continua usável */ })
+    recarregar()
+    // O relógio envia sem ninguém na tela: o Realtime avisa, e a linha sai da
+    // lista (ou vira erro) sozinha. A mensagem mesmo chega pelo Realtime das
+    // mensagens, que a tela já escuta.
+    const desligar = assinarAgendadas(conversaId, recarregar)
+    return () => { vivo = false; desligar() }
+  }, [conversaId])
+
+  function alternarAgendar() {
+    setErroAgenda('')
+    if (agendando) {
+      setAgendando(false)
+      return
+    }
+    setQuando(proximaHoraCheia())
+    setAgendando(true)
+    campoRef.current?.focus()
+  }
+
+  async function agendar() {
+    // A mesma conferência do servidor, aqui só para avisar antes da viagem. Quem
+    // decide de verdade é a wa-agendar.
+    const pedido = validarAgendamento({ texto, quando })
+    if (pedido.erro) {
+      setErroAgenda(pedido.erro)
+      return
+    }
+    setSalvando(true)
+    setErroAgenda('')
+    try {
+      const nova = await agendarMensagem({ conversaId, texto: pedido.texto, quando })
+      setAgendadas((lista) =>
+        [...lista.filter((a) => a.id !== nova.id), nova].sort((a, b) => (a.enviarEm < b.enviarEm ? -1 : 1)))
+      setTexto('')
+      setAgendando(false)
+    } catch (falha) {
+      setErroAgenda(falha.message)
+    } finally {
+      setSalvando(false)
+    }
+  }
+
+  async function cancelar(agendada) {
+    setCancelando(agendada.id)
+    setErroAgenda('')
+    try {
+      await cancelarAgendada(agendada.id)
+      setAgendadas((lista) => lista.filter((a) => a.id !== agendada.id))
+    } catch (falha) {
+      setErroAgenda(falha.message)
+      carregarAgendadas(conversaId).then(setAgendadas).catch(() => {})
+    } finally {
+      setCancelando('')
+    }
+  }
 
   // Rola para a última mensagem ao abrir a conversa e a cada mensagem nova —
   // conversa que abre no começo obriga a rolar até embaixo toda vez.
@@ -204,6 +341,11 @@ export default function ConversaWhatsApp({ conversa, onEnviar, aviso }) {
 
   function enviar(e) {
     e.preventDefault()
+    // Com a linha de data aberta, Enter e o botão AGENDAM em vez de enviar.
+    if (agendando) {
+      if (!salvando) agendar()
+      return
+    }
     const limpo = texto.trim()
     if (!limpo) return
     onEnviar(limpo)
@@ -250,6 +392,39 @@ export default function ConversaWhatsApp({ conversa, onEnviar, aviso }) {
       <form onSubmit={enviar} className="shrink-0 border-t border-slate-200 p-3 space-y-2">
         {aviso}
 
+        <ListaDeAgendadas agendadas={agendadas} onCancelar={cancelar} cancelando={cancelando} />
+
+        {agendando && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2">
+            <IconClock size={16} className="text-blue-600" />
+            <label htmlFor="agendar-quando" className="text-xs font-semibold text-slate-700">
+              Enviar em
+            </label>
+            <input
+              id="agendar-quando"
+              type="datetime-local"
+              value={quando}
+              min={paraCampoBrasilia(Date.now() + 60 * 1000)}
+              onChange={(e) => { setQuando(e.target.value); setErroAgenda('') }}
+              className={`${inputCls} !w-auto !py-1.5 text-sm tnum`}
+            />
+            <span className="text-[11px] text-slate-500">horário de Brasília</span>
+            <button
+              type="button"
+              onClick={alternarAgendar}
+              aria-label="Fechar agendamento"
+              title="Voltar a enviar na hora"
+              className="ml-auto inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200 cursor-pointer"
+            >
+              <IconX size={16} />
+            </button>
+          </div>
+        )}
+
+        {erroAgenda && (
+          <p role="alert" className="text-xs font-semibold text-red-600">{erroAgenda}</p>
+        )}
+
         <div className="flex items-end gap-2">
           <details className="relative shrink-0">
             <summary
@@ -290,7 +465,26 @@ export default function ConversaWhatsApp({ conversa, onEnviar, aviso }) {
             placeholder="Escreva uma mensagem…"
           />
 
-          <Button type="submit" disabled={!texto.trim()} className="shrink-0">Enviar</Button>
+          {conversaId && (
+            <button
+              type="button"
+              onClick={alternarAgendar}
+              aria-label="Agendar"
+              aria-pressed={agendando}
+              title={agendando ? 'Voltar a enviar na hora' : 'Agendar para mais tarde'}
+              className={`inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl border ${
+                agendando
+                  ? 'border-blue-500 bg-blue-500 text-[var(--btn-primary-fg)]'
+                  : 'border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              <IconClock size={18} />
+            </button>
+          )}
+
+          <Button type="submit" disabled={!texto.trim() || salvando} className="shrink-0">
+            {agendando ? (salvando ? 'Agendando…' : 'Agendar') : 'Enviar'}
+          </Button>
         </div>
       </form>
     </div>
