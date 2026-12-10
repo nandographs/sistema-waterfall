@@ -15,7 +15,7 @@ export async function gerarRelatorioPdf(dados) {
     html: montarHtmlRelatorio(dados, logo),
     css: cssRelatorio(),
     seletorPagina: '.pagina',
-    nome: nomeArquivoRelatorio(dados.rotuloEscala, dados.rotuloPeriodo),
+    nome: nomeArquivoRelatorio(dados.rotuloEscala, dados.rotuloPeriodo, dados.tipo),
   })
 }
 

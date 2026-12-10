@@ -88,9 +88,13 @@ export function resumoDoMes(lista, mes) {
 // O intervalo é INCLUSIVO nas duas pontas e comparado como texto ISO. Por isso
 // `${mes}-31` funciona como fim de mês mesmo em fevereiro: nenhuma data real do
 // mês é maior que isso na ordem alfabética.
-export function resumoDoPeriodo(lista, { de, ate } = {}) {
+//
+// `hoje` é a data em que o relatório é emitido. Só serve para separar o que está
+// em aberto em duas perguntas diferentes (ver `abertos` lá embaixo).
+export function resumoDoPeriodo(lista, { de, ate } = {}, hoje = hojeISO()) {
+  const diaDe = (iso) => String(iso || '').slice(0, 10)
   const dentro = (iso) => {
-    const dia = String(iso || '').slice(0, 10)
+    const dia = diaDe(iso)
     return !!dia && dia >= de && dia <= ate
   }
 
@@ -98,6 +102,17 @@ export function resumoDoPeriodo(lista, { de, ate } = {}) {
   const doNegocio = (lista || []).filter((l) => !ehAjuste(l))
   const realizados = doNegocio.filter((l) => l.status === 'realizado' && dentro(l.dataPagamento))
   const previstos = doNegocio.filter((l) => l.status === 'previsto' && dentro(l.vencimento))
+
+  // O que está em aberto, partido em dois grupos que não se repetem:
+  //   aVencer    vence dentro do período e ainda não passou do dia.
+  //   atrasadas  já venceu (antes de hoje) e não foi paga — de qualquer mês até
+  //              o fim do período. Inclui a conta de MESES ANTERIORES: é a que
+  //              mais importa num relatório e era justamente a que ficava de
+  //              fora, porque `previstos` só olha o vencimento dentro do período.
+  // Uma conta atrasada deste período aparece nas atrasadas, e não nas duas.
+  const emAberto = doNegocio.filter((l) => l.status === 'previsto' && diaDe(l.vencimento))
+  const aVencer = emAberto.filter((l) => dentro(l.vencimento) && diaDe(l.vencimento) >= hoje)
+  const atrasadas = emAberto.filter((l) => diaDe(l.vencimento) < hoje && diaDe(l.vencimento) <= ate)
 
   const doTipo = (arr, tipo) => arr.filter((l) => l.tipo === tipo)
   const entradasR = doTipo(realizados, 'entrada')
@@ -130,7 +145,50 @@ export function resumoDoPeriodo(lista, { de, ate } = {}) {
       realizados: [...realizados].sort(porData('dataPagamento')),
       previstos: [...previstos].sort(porData('vencimento')),
     },
+    // Os totais e as linhas do que está em aberto, já separados em a vencer e
+    // atrasadas (ver acima). É o que o PDF usa; `entradas.previsto` e
+    // `projetado` continuam como sempre foram, porque o Dashboard depende deles.
+    abertos: {
+      aVencer: {
+        entradas: somar(doTipo(aVencer, 'entrada')),
+        saidas: somar(doTipo(aVencer, 'saida')),
+        linhas: [...aVencer].sort(porData('vencimento')),
+      },
+      atrasadas: {
+        entradas: somar(doTipo(atrasadas, 'entrada')),
+        saidas: somar(doTipo(atrasadas, 'saida')),
+        linhas: [...atrasadas].sort(porData('vencimento')),
+      },
+    },
   }
+}
+
+// Os três relatórios que se pode imprimir do Financeiro.
+//
+//   completo        o fechamento inteiro: resumo, categorias, o que se moveu,
+//                   o que vence e o que está atrasado.
+//   pagar           só as contas a pagar que ainda vão vencer no período.
+//   pagarAtrasadas  as mesmas, mais as contas a pagar já vencidas (de qualquer
+//                   mês) que ninguém pagou.
+export const TIPOS_RELATORIO = {
+  completo: {
+    titulo: 'Relatório financeiro',
+    rotulo: 'Completo',
+    descricao: 'Resumo, categorias, o que foi pago e recebido, o que vence e o que está atrasado.',
+    arquivo: 'relatorio-financeiro',
+  },
+  pagar: {
+    titulo: 'Contas a pagar',
+    rotulo: 'Só contas a pagar',
+    descricao: 'As contas a pagar que ainda vão vencer no período.',
+    arquivo: 'contas-a-pagar',
+  },
+  pagarAtrasadas: {
+    titulo: 'Contas a pagar e atrasadas',
+    rotulo: 'A pagar + atrasadas',
+    descricao: 'As contas a pagar do período e também as que já venceram e não foram pagas.',
+    arquivo: 'contas-a-pagar-e-atrasadas',
+  },
 }
 
 // ---------------------------------------------------------------- ajuste

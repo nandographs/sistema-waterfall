@@ -11,7 +11,7 @@ import {
   resumoDoPeriodo, variacao, mesDe,
   FORMAS_PAGAMENTO, CATEGORIAS_SAIDA,
 } from '../data/repository.js'
-import { painelDoPeriodo, serieDoSaldo, movimentosDoPeriodo, fluxoDosMeses, folhaPrevista } from '../data/financeiro.js'
+import { painelDoPeriodo, serieDoSaldo, movimentosDoPeriodo, fluxoDosMeses, folhaPrevista, TIPOS_RELATORIO } from '../data/financeiro.js'
 import {
   ESCALAS_RELATORIO, intervaloDoRelatorio, andarNoRelatorio,
   rotuloDoRelatorio, periodoEmCurso, somarDias,
@@ -213,10 +213,10 @@ export default function Financeiro() {
   const painel = useMemo(() => painelDoPeriodo(comFolha, periodo, hoje), [comFolha, periodo.de, periodo.ate, hoje])
   const serie = useMemo(() => serieDoSaldo(comFolha, periodo, hoje), [comFolha, periodo.de, periodo.ate, hoje])
   const fluxo = useMemo(() => fluxoDosMeses(comFolha, hoje, 6), [comFolha, hoje])
-  const relatorio = useMemo(() => resumoDoPeriodo(todos, periodo), [todos, periodo.de, periodo.ate])
+  const relatorio = useMemo(() => resumoDoPeriodo(todos, periodo, hoje), [todos, periodo.de, periodo.ate, hoje])
   const relatorioAnterior = useMemo(
-    () => resumoDoPeriodo(todos, periodoAnterior),
-    [todos, periodoAnterior.de, periodoAnterior.ate],
+    () => resumoDoPeriodo(todos, periodoAnterior, hoje),
+    [todos, periodoAnterior.de, periodoAnterior.ate, hoje],
   )
 
   // ---- Precisa de atenção: o vencido e o que vence nos próximos 7 dias ----
@@ -227,11 +227,16 @@ export default function Financeiro() {
   const atrasadosTodos = atencao.filter((l) => l.vencimento < hoje)
 
   const [baixandoPdf, setBaixandoPdf] = useState(false)
+  // A janela que pergunta QUAL relatório imprimir. O último escolhido fica
+  // lembrado: quem tira "a pagar" toda segunda não precisa escolher de novo.
+  const [escolhendoPdf, setEscolhendoPdf] = useState(false)
+  const [tipoPdf, setTipoPdf] = useLembrado('financeiro:tipoRelatorio', 'completo')
 
   async function baixarRelatorio() {
     setBaixandoPdf(true)
     try {
       await gerarRelatorioPdf({
+        tipo: TIPOS_RELATORIO[tipoPdf] ? tipoPdf : 'completo',
         rotuloEscala: ESCALAS_RELATORIO[escala],
         rotuloPeriodo,
         emCurso: noPeriodoAtual,
@@ -241,6 +246,7 @@ export default function Financeiro() {
         nomeCategoria,
         nomeCliente: (id) => clientes.get(id)?.nome || '',
       })
+      setEscolhendoPdf(false)
     } catch (erro) {
       notificar('Não foi possível gerar o PDF: ' + (erro?.message || erro), 'erro')
     } finally {
@@ -631,7 +637,7 @@ export default function Financeiro() {
             )}
           </div>
         </div>
-        <Button variant="secondary" onClick={baixarRelatorio} disabled={baixandoPdf}>
+        <Button variant="secondary" onClick={() => setEscolhendoPdf(true)} disabled={baixandoPdf}>
           <IconFileText size={16} /> {baixandoPdf ? 'Gerando…' : 'Relatório em PDF'}
         </Button>
       </div>
@@ -1359,6 +1365,67 @@ export default function Financeiro() {
                 </div>
               </div>
             </form>
+          )
+        })()}
+      </Modal>
+
+      {/* Qual relatório imprimir. Cada opção já diz o que vai sair nela, com os
+          números do período na tela — assim ninguém imprime para descobrir. */}
+      <Modal title="Relatório em PDF" open={escolhendoPdf} onClose={() => { if (!baixandoPdf) setEscolhendoPdf(false) }}>
+        {(() => {
+          const { aVencer, atrasadas } = relatorio.abertos
+          const saidasAVencer = aVencer.linhas.filter((l) => l.tipo === 'saida').length
+          const saidasAtrasadas = atrasadas.linhas.filter((l) => l.tipo === 'saida').length
+          const contas = (n) => `${n} conta${n === 1 ? '' : 's'}`
+          const resumoDe = {
+            completo: atrasadas.linhas.length
+              ? `${contas(atrasadas.linhas.length)} atrasada${atrasadas.linhas.length === 1 ? '' : 's'} entra${atrasadas.linhas.length === 1 ? '' : 'm'} junto.`
+              : 'Nenhuma conta atrasada.',
+            pagar: `${contas(saidasAVencer)} · ${formatBRL(aVencer.saidas)}`,
+            pagarAtrasadas: `${contas(saidasAVencer + saidasAtrasadas)} · ${formatBRL(aVencer.saidas + atrasadas.saidas)}`
+              + (saidasAtrasadas ? ` (${saidasAtrasadas} atrasada${saidasAtrasadas === 1 ? '' : 's'})` : ''),
+          }
+          return (
+            <div className="space-y-4">
+              <p className="text-sm text-slate-600">
+                {ESCALAS_RELATORIO[escala]} — <span className="first-letter:uppercase inline-block">{rotuloPeriodo}</span>
+              </p>
+              <div role="radiogroup" aria-label="Tipo de relatório" className="space-y-2">
+                {Object.entries(TIPOS_RELATORIO).map(([chave, t]) => {
+                  const ativo = tipoPdf === chave
+                  return (
+                    <button
+                      key={chave}
+                      type="button"
+                      role="radio"
+                      aria-checked={ativo}
+                      onClick={() => setTipoPdf(chave)}
+                      className={`w-full text-left rounded-xl border p-3 flex gap-3 items-start cursor-pointer transition-colors ${
+                        ativo ? 'border-slate-900 bg-slate-50' : 'border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`mt-0.5 h-4 w-4 shrink-0 rounded-full border-2 ${ativo ? 'border-slate-900 bg-slate-900 shadow-[inset_0_0_0_2px_white]' : 'border-slate-300'}`}
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-sm font-semibold text-slate-900">{t.rotulo}</span>
+                        <span className="block text-xs text-slate-500 mt-0.5">{t.descricao}</span>
+                        <span className="block text-xs font-medium text-slate-700 mt-1">{resumoDe[chave]}</span>
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-1">
+                <Button type="button" variant="secondary" onClick={() => setEscolhendoPdf(false)} disabled={baixandoPdf}>
+                  Cancelar
+                </Button>
+                <Button type="button" onClick={baixarRelatorio} disabled={baixandoPdf}>
+                  <IconFileText size={16} /> {baixandoPdf ? 'Gerando…' : 'Baixar PDF'}
+                </Button>
+              </div>
+            </div>
           )
         })()}
       </Modal>
