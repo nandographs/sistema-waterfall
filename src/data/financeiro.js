@@ -189,6 +189,18 @@ export const TIPOS_RELATORIO = {
     descricao: 'As contas a pagar do período e também as que já venceram e não foram pagas.',
     arquivo: 'contas-a-pagar-e-atrasadas',
   },
+  receber: {
+    titulo: 'Contas a receber',
+    rotulo: 'Só contas a receber',
+    descricao: 'O que os clientes ainda vão pagar, com vencimento no período.',
+    arquivo: 'contas-a-receber',
+  },
+  receberAtrasadas: {
+    titulo: 'Contas a receber e atrasadas',
+    rotulo: 'A receber + atrasadas',
+    descricao: 'As contas a receber do período e também as que já venceram e não foram recebidas.',
+    arquivo: 'contas-a-receber-e-atrasadas',
+  },
 }
 
 // ---------------------------------------------------------------- ajuste

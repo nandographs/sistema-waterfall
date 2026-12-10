@@ -1374,16 +1374,23 @@ export default function Financeiro() {
       <Modal title="Relatório em PDF" open={escolhendoPdf} onClose={() => { if (!baixandoPdf) setEscolhendoPdf(false) }}>
         {(() => {
           const { aVencer, atrasadas } = relatorio.abertos
-          const saidasAVencer = aVencer.linhas.filter((l) => l.tipo === 'saida').length
-          const saidasAtrasadas = atrasadas.linhas.filter((l) => l.tipo === 'saida').length
+          const contar = (linhas, tipo) => linhas.filter((l) => l.tipo === tipo).length
+          const saidasAVencer = contar(aVencer.linhas, 'saida')
+          const saidasAtrasadas = contar(atrasadas.linhas, 'saida')
+          const entradasAVencer = contar(aVencer.linhas, 'entrada')
+          const entradasAtrasadas = contar(atrasadas.linhas, 'entrada')
           const contas = (n) => `${n} conta${n === 1 ? '' : 's'}`
+          const comAtrasadas = (n) => (n ? ` (${n} atrasada${n === 1 ? '' : 's'})` : '')
           const resumoDe = {
             completo: atrasadas.linhas.length
               ? `${contas(atrasadas.linhas.length)} atrasada${atrasadas.linhas.length === 1 ? '' : 's'} entra${atrasadas.linhas.length === 1 ? '' : 'm'} junto.`
               : 'Nenhuma conta atrasada.',
             pagar: `${contas(saidasAVencer)} · ${formatBRL(aVencer.saidas)}`,
             pagarAtrasadas: `${contas(saidasAVencer + saidasAtrasadas)} · ${formatBRL(aVencer.saidas + atrasadas.saidas)}`
-              + (saidasAtrasadas ? ` (${saidasAtrasadas} atrasada${saidasAtrasadas === 1 ? '' : 's'})` : ''),
+              + comAtrasadas(saidasAtrasadas),
+            receber: `${contas(entradasAVencer)} · ${formatBRL(aVencer.entradas)}`,
+            receberAtrasadas: `${contas(entradasAVencer + entradasAtrasadas)} · ${formatBRL(aVencer.entradas + atrasadas.entradas)}`
+              + comAtrasadas(entradasAtrasadas),
           }
           return (
             <div className="space-y-4">

@@ -33,7 +33,7 @@ export const esc = (s) => String(s ?? '')
 // a folha sai com letra menor que as outras.
 const LINHAS_PRIMEIRA_FOLHA = 14
 const LINHAS_DEMAIS_FOLHAS = 34
-// A folha de rosto dos relatórios de contas a pagar: cabeçalho e um quadro
+// A folha de rosto dos relatórios de contas a pagar ou a receber: cabeçalho e um quadro
 // curto de totais, sem categorias.
 const LINHAS_RESUMO_CURTO = 26
 
@@ -173,14 +173,14 @@ function totalMisto(linhas, { entradas, saidas }) {
 // Reparte várias seções (cada uma com título e tabela) pelas folhas, uma
 // emendada na outra. As capacidades (LINHAS_*) já descontam o título e o
 // cabeçalho da tabela da primeira seção da folha; uma seção que começa no meio
-// da folha gasta CUSTO_SECAO a mais, e a nota debaixo do título, mais uma.
+// da folha gasta CUSTO_SECAO a mais, e a nota debaixo do título, mais duas (ela tem margem embaixo).
 // Uma linha fica sempre guardada para o total, no fim de cada seção. Seção
 // vazia ocupa uma linha, com o aviso de que está vazia.
 //
 // Devolve uma lista de folhas; cada folha é uma lista de pedaços
 // { secao, linhas, parte, ultima }.
 const CUSTO_SECAO = 3
-const CUSTO_NOTA = 1
+const CUSTO_NOTA = 2
 export function paginarSecoes(secoes, naPrimeira, nasDemais, peso = () => 1) {
   const folhas = [[]]
   let resta = naPrimeira
@@ -249,17 +249,17 @@ function secaoHtml({ secao, linhas, parte, ultima }, ctx) {
 // "Atrasadas" quer dizer: venceu ANTES do dia da emissão e não foi paga, e
 // venceu até o fim do período. A nota diz a data de corte com todas as letras,
 // para quem lê o papel não precisar adivinhar.
-function notaAtrasadas(ate, emitidoEm) {
+function notaAtrasadas(ate, emitidoEm, quitadas = 'pagas') {
   const ontem = somarDias(emitidoEm, -1)
   const corte = ate < ontem ? ate : ontem
-  return `Contas vencidas até ${dataBR(corte)} e ainda não pagas, de qualquer mês.`
+  return `Contas vencidas até ${dataBR(corte)} e ainda não ${quitadas}, de qualquer mês.`
 }
 
 // Monta o documento inteiro.
 //
 // `dados`:
-//   tipo                    'completo' (padrão), 'pagar' ou 'pagarAtrasadas'
-//                           — ver TIPOS_RELATORIO
+//   tipo                    'completo' (padrão), 'pagar', 'pagarAtrasadas',
+//                           'receber' ou 'receberAtrasadas' — ver TIPOS_RELATORIO
 //   escala, rotuloPeriodo, emCurso, emitidoEm
 //   resumo, resumoAnterior  (saída de resumoDoPeriodo)
 //   nomeCategoria(chave) -> rótulo
@@ -288,9 +288,15 @@ export function montarHtmlRelatorio(dados, logo = '') {
   }
   const temCliente = (linhas) => linhas.some((l) => nomeCliente(l.clienteId))
 
-  if (tipo === 'pagar' || tipo === 'pagarAtrasadas') {
-    return montarContasAPagar({
-      comAtrasadas: tipo === 'pagarAtrasadas',
+  const EM_ABERTO = {
+    pagar: { lado: 'saida', comAtrasadas: false },
+    pagarAtrasadas: { lado: 'saida', comAtrasadas: true },
+    receber: { lado: 'entrada', comAtrasadas: false },
+    receberAtrasadas: { lado: 'entrada', comAtrasadas: true },
+  }
+  if (EM_ABERTO[tipo]) {
+    return montarContasEmAberto({
+      ...EM_ABERTO[tipo],
       logo, titulo, subtitulo, avisoEmCurso, abertos, resumo, emitidoEm, ctx, temCliente,
     })
   }
@@ -393,16 +399,22 @@ export function montarHtmlRelatorio(dados, logo = '') {
   return paginas.join('')
 }
 
-// Os dois relatórios só de contas a pagar: uma folha de rosto curta com os
-// totais e, emendadas, as listas. Só saídas — entrada não é conta a pagar.
-function montarContasAPagar({
-  comAtrasadas, logo, titulo, subtitulo, avisoEmCurso, abertos, resumo, emitidoEm, ctx, temCliente,
+// Os relatórios só de contas a pagar ou só de contas a receber: uma folha de
+// rosto curta com os totais e, emendadas, as listas. Cada um traz um lado só —
+// entrada não é conta a pagar, e saída não é conta a receber.
+function montarContasEmAberto({
+  lado, comAtrasadas, logo, titulo, subtitulo, avisoEmCurso, abertos, resumo, emitidoEm, ctx, temCliente,
 }) {
-  const saidas = (linhas) => linhas.filter((l) => l.tipo === 'saida')
-  const aVencer = saidas(abertos.aVencer.linhas)
-  const atrasadas = comAtrasadas ? saidas(abertos.atrasadas.linhas) : []
-  const totalAVencer = abertos.aVencer.saidas
-  const totalAtrasadas = comAtrasadas ? abertos.atrasadas.saidas : 0
+  const pagar = lado === 'saida'
+  const txt = pagar
+    ? { acao: 'pagar', quitadas: 'pagas', nota: 'Só as saídas que ainda não foram pagas.', imprima: 'A pagar + atrasadas' }
+    : { acao: 'receber', quitadas: 'recebidas', nota: 'Só as entradas que ainda não foram recebidas.', imprima: 'A receber + atrasadas' }
+  const total = pagar ? 'saidas' : 'entradas'
+  const doLado = (linhas) => linhas.filter((l) => l.tipo === lado)
+  const aVencer = doLado(abertos.aVencer.linhas)
+  const atrasadas = comAtrasadas ? doLado(abertos.atrasadas.linhas) : []
+  const totalAVencer = abertos.aVencer[total]
+  const totalAtrasadas = comAtrasadas ? abertos.atrasadas[total] : 0
   const cliente = temCliente([...aVencer, ...atrasadas])
 
   const resumoHtml = `
@@ -410,20 +422,20 @@ function montarContasAPagar({
       <tr class="cabecalho"><th class="l">&nbsp;</th><th class="n">Contas</th><th class="n">Valor</th></tr>
       <tr><td class="l">A vencer no período</td><td class="n">${aVencer.length}</td><td class="n">${esc(formatBRL(totalAVencer))}</td></tr>
       ${comAtrasadas ? `<tr class="${atrasadas.length ? 'ruim' : ''}"><td class="l">Atrasadas</td><td class="n">${atrasadas.length}</td><td class="n">${esc(formatBRL(totalAtrasadas))}</td></tr>` : ''}
-      <tr class="forte"><td class="l">Total a pagar</td><td class="n">${aVencer.length + atrasadas.length}</td><td class="n">${esc(formatBRL(totalAVencer + totalAtrasadas))}</td></tr>
+      <tr class="forte"><td class="l">Total a ${txt.acao}</td><td class="n">${aVencer.length + atrasadas.length}</td><td class="n">${esc(formatBRL(totalAVencer + totalAtrasadas))}</td></tr>
     </table>
-    <p class="nota">Só as saídas que ainda não foram pagas.${comAtrasadas ? '' : ' As contas já vencidas não entram neste relatório — para vê-las, imprima "A pagar + atrasadas".'}</p>`
+    <p class="nota">${txt.nota}${comAtrasadas ? '' : ` As contas já vencidas não entram neste relatório — para vê-las, imprima "${txt.imprima}".`}</p>`
 
   const secoes = [{
     titulo: 'A vencer no período', linhas: aVencer, rotuloData: 'Vencimento',
     total: { rotulo: `Total (${contas(aVencer.length)})`, valor: formatBRL(totalAVencer) },
-    cliente, vazio: 'Nenhuma conta a pagar vencendo no período.',
+    cliente, vazio: `Nenhuma conta a ${txt.acao} vencendo no período.`,
   }]
   if (comAtrasadas) {
     secoes.push({
-      titulo: 'Atrasadas', linhas: atrasadas, nota: notaAtrasadas(resumo.ate, emitidoEm),
+      titulo: 'Atrasadas', linhas: atrasadas, nota: notaAtrasadas(resumo.ate, emitidoEm, txt.quitadas),
       total: { rotulo: `Total (${contas(atrasadas.length)})`, valor: formatBRL(totalAtrasadas) },
-      rotuloData: 'Venceu em', cliente, atraso: true, vazio: 'Nenhuma conta a pagar atrasada.',
+      rotuloData: 'Venceu em', cliente, atraso: true, vazio: `Nenhuma conta a ${txt.acao} atrasada.`,
     })
   }
 
@@ -464,6 +476,8 @@ export function cssRelatorio() {
   .colunas{display:flex;gap:6mm;margin-bottom:6mm}
   .colunas .bloco{flex:1}
   .bloco{margin-bottom:6mm}
+  /* A margem do último bloco empurrava a folha uns pixels além da A4. */
+  .pagina > :nth-last-child(2){margin-bottom:0}
   .cat td{padding:1.2mm 1.5mm}
   .vazio{font-size:8.5pt;color:#777;padding:2mm 0}
   .aviso{font-size:8pt;color:#8a6100;background:#fff6e0;border:1px solid #f0d79a;
@@ -474,7 +488,7 @@ export function cssRelatorio() {
 }
 
 // "relatorio-financeiro-mensal-agosto-de-2026.pdf"; o começo muda com o tipo
-// ("contas-a-pagar-…"), para os três não se sobrescreverem na pasta.
+// ("contas-a-pagar-…"), para um tipo não sobrescrever o outro na pasta.
 export function nomeArquivoRelatorio(rotuloEscala, rotuloPeriodo, tipo = 'completo') {
   const limpo = (s) => String(s || '')
     .normalize('NFD').replace(/\p{Diacritic}/gu, '')

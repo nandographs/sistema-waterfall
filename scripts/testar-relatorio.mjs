@@ -215,6 +215,25 @@ const docDe = (tipo, r = resumoDoPeriodo(dezembro, DEZ, HOJE)) => montarHtmlRela
   check(html.includes(esc(formatBRL(3200))), 'pagar+atrasadas: total a pagar 1500 + 1700')
 }
 {
+  const html = docDe('receber')
+  check(html.includes('Contas a receber'), 'receber: título')
+  check(html.includes('Venda 41'), 'receber: traz o que vence no período')
+  check(!html.includes('Venda 40'), 'receber: não traz atrasada')
+  check(!html.includes('Aluguel'), 'receber: saída não é conta a receber')
+  check(html.includes('<th class="l">Cliente</th>'), 'receber: com coluna de cliente')
+  check(html.includes('Total a receber'), 'receber: total a receber no resumo')
+  check(html.includes('imprima "A receber + atrasadas"'), 'receber: aponta para o relatório com atrasadas')
+}
+{
+  const html = docDe('receberAtrasadas')
+  check(html.includes('Contas a receber e atrasadas'), 'receber+atrasadas: título')
+  check(html.includes('Venda 41') && html.includes('Venda 40'), 'receber+atrasadas: as do período e as atrasadas')
+  check(!html.includes('Aluguel de novembro'), 'receber+atrasadas: saída atrasada não é conta a receber')
+  check(html.includes(esc(formatBRL(1600))), 'receber+atrasadas: total a receber 700 + 900')
+  check(html.includes('ainda não recebidas'), 'receber+atrasadas: nota fala em recebidas, não pagas')
+  check(html.includes('51 dias'), 'receber+atrasadas: dias de atraso (20/10 a 10/12)')
+}
+{
   // Muitas contas atrasadas: nenhuma se perde nem se repete entre as folhas.
   const muitas = Array.from({ length: 90 }, (_, i) => ({
     id: `x${i}`, tipo: 'saida', status: 'previsto', valor: 10,
@@ -247,6 +266,12 @@ eq(
   nomeArquivoRelatorio('Mensal', 'Dezembro de 2026', 'pagarAtrasadas'),
   'contas-a-pagar-e-atrasadas-mensal-dezembro-de-2026.pdf',
   'nome do a pagar + atrasadas',
+)
+eq(nomeArquivoRelatorio('Mensal', 'Dezembro de 2026', 'receber'), 'contas-a-receber-mensal-dezembro-de-2026.pdf', 'nome do só a receber')
+eq(
+  nomeArquivoRelatorio('Mensal', 'Dezembro de 2026', 'receberAtrasadas'),
+  'contas-a-receber-e-atrasadas-mensal-dezembro-de-2026.pdf',
+  'nome do a receber + atrasadas',
 )
 eq(
   nomeArquivoRelatorio('Mensal', 'Agosto de 2026'),
