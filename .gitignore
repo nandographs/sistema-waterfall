@@ -25,3 +25,6 @@ scripts/dados-fichas.json
 scripts/saida-teste/*.csv
 scripts/saida-teste/backup-*.json
 sql/018_importar_clientes_historicos.sql
+
+# Senha do login de demonstração (scripts/demo/criar-demo.mjs).
+scripts/demo/.acesso-demo.txt
