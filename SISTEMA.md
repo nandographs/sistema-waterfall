@@ -276,7 +276,7 @@ Nome de arquivo padronizado: `ordem <cliente> <DD-MM-AAAA>.docx` e
 
 | Função | JWT | Papel |
 |---|---|---|
-| `wa-enviar` | exige | `POST /send/text` na Evolution e grava a mensagem |
+| `wa-enviar` | exige | envia texto (`POST /send/text`) ou arquivo (`POST /send/media`) e grava a mensagem |
 | `wa-webhook` | **não** | recebe os eventos; tranca própria pelo `WEBHOOK_TOKEN` |
 | `wa-status` | exige | estado da conexão e QR |
 
@@ -291,6 +291,14 @@ Detalhes que custaram tempo e não estão na documentação da Evolution:
 - a API do Evolution **Go** não é a da versão Node: `POST /send/text`,
   `GET /instance/status`, `GET /instance/qr`, e o webhook é definido em
   `POST /instance/connect`;
+- `POST /send/media` recusa foto que não seja JPG, PNG ou WebP e vídeo que não
+  seja MP4; o resto (o `.mov` do iPhone, GIF) vai como documento. Áudio sai
+  sempre como nota de voz, sem legenda. As regras estão em
+  `_compartilhado/anexos.js`. O arquivo sobe direto do navegador para o bucket
+  `whatsapp-midia`, num endereço que a `wa-enviar` libera, com teto de 50 MB;
+- link vai como texto comum, **sem** o cartão de prévia. Existe `POST /send/link`,
+  mas ela falha quando o site não responde e anexa a imagem do site inteira, sem
+  reduzir;
 - o número chega em E.164 e **sem o nono dígito**; o casamento com o cadastro
   usa `mesmoNumero()` de `lib/telefone.js`, que converte os dois lados antes de
   comparar. Errar isso não dá erro — só faz a conversa aparecer como número

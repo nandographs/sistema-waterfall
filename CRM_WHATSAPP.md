@@ -23,8 +23,8 @@ regras de negócio) e o [PAGINAS_E_UI.md](PAGINAS_E_UI.md) (interface). Descreve
 > tranca do webhook (401 sem o segredo) e o casamento com o cadastro pelo nono
 > dígito.
 >
-> Fora do escopo até agora: mídia (áudio/imagem), grupos e as automações da
-> fase 3.
+> Fora do escopo até agora: grupos e as automações da fase 3. (Foto, vídeo,
+> áudio e documento: recebimento primeiro, envio desde 2026-12.)
 
 Decisões já tomadas antes deste plano:
 

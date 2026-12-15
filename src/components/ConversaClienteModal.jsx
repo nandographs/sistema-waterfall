@@ -48,7 +48,8 @@ export default function ConversaClienteModal({ oportunidade, onFechar, onMudouEt
     return () => { ativo = false }
   }, [conversa?.id])
 
-  async function enviar(texto) {
+  // Devolve se saiu: quem chamou só limpa o anexo da tela quando deu certo.
+  async function enviar(texto, anexo) {
     setEnviando(true)
     try {
       await enviarMensagemWhatsapp({
@@ -58,10 +59,13 @@ export default function ConversaClienteModal({ oportunidade, onFechar, onMudouEt
         numero: conversa?.id ? undefined : oportunidade.contatoTelefone,
         oportunidadeId: oportunidade.id,
         texto,
+        anexo,
       })
       recarregar()
+      return true
     } catch (falha) {
       notificar(falha?.message || String(falha), 'erro')
+      return false
     } finally {
       setEnviando(false)
     }

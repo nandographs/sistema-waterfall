@@ -305,7 +305,8 @@ export default function WhatsApp() {
     return () => { ativo = false }
   }, [abertaId])
 
-  async function enviar(texto) {
+  // Devolve se saiu: quem chamou só limpa o anexo da tela quando deu certo.
+  async function enviar(texto, anexo) {
     setEnviando(true)
     try {
       // No rascunho não há `conversaId` para mandar — é a `wa-enviar` que abre a
@@ -313,8 +314,8 @@ export default function WhatsApp() {
       // conversa de verdade na tela.
       const resposta = await enviarMensagemWhatsapp(
         aberta
-          ? { conversaId: aberta.id, texto }
-          : { clienteId: rascunho.clienteId, numero: rascunho.numero, texto, instancia: numero },
+          ? { conversaId: aberta.id, texto, anexo }
+          : { clienteId: rascunho.clienteId, numero: rascunho.numero, texto, anexo, instancia: numero },
       )
       if (!aberta && resposta?.conversaId) {
         // A conversa que VOCÊ começou pela ficha do cliente entra no funil.
@@ -332,8 +333,10 @@ export default function WhatsApp() {
         setAbertaId(resposta.conversaId)
       }
       recarregar()
+      return true
     } catch (falha) {
       notificar(falha?.message || String(falha), 'erro')
+      return false
     } finally {
       setEnviando(false)
     }

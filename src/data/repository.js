@@ -1473,16 +1473,41 @@ export async function cadastrarClienteDaConversa(conversaId, dadosDoCliente) {
 // Envia pelo WhatsApp. Quem fala com a Evolution é a Edge Function; daqui só
 // sai o texto e o destino, com o JWT da sessão que o Supabase já anexa.
 //
+// Com `anexo` ({ arquivo, nome, tipo }, montado por `prepararAnexo` em
+// lib/anexos.js), o texto vira a legenda. O arquivo vai direto do navegador para
+// o bucket privado, num endereço que a `wa-enviar` libera só para esta conversa.
+//
 // Conversa nova (sem `conversaId`) sai pelo número em uso; a que já existe sai
 // pelo número dela — quem decide é a `wa-enviar`.
-export async function enviarMensagemWhatsapp({ conversaId, clienteId, numero, texto, oportunidadeId, instancia }) {
+export async function enviarMensagemWhatsapp({ conversaId, clienteId, numero, texto, oportunidadeId, instancia, anexo }) {
+  const destino = {
+    conversaId: conversaId || undefined,
+    clienteId: clienteId || undefined,
+    numero: numero || undefined,
+    instancia: (conversaId ? '' : (instancia || numeroSelecionado)) || undefined,
+  }
+
+  let anexoEnviado
+  if (anexo) {
+    const { data: lugar, error: recusa } = await supabase.functions.invoke('wa-enviar', {
+      body: { acao: 'preparar_anexo', ...destino, nome: anexo.nome, tamanho: anexo.arquivo.size },
+    })
+    if (recusa) throw new Error(await motivoDaFuncao(recusa, 'não foi possível enviar o arquivo'))
+
+    const { error: falhaUpload } = await supabase.storage
+      .from(BUCKET_WHATSAPP)
+      .uploadToSignedUrl(lugar.caminho, lugar.token, anexo.arquivo)
+    if (falhaUpload) throw new Error(`O arquivo não subiu: ${falhaUpload.message}`)
+
+    destino.conversaId = lugar.conversaId
+    anexoEnviado = { caminho: lugar.caminho, tipo: anexo.tipo, nome: anexo.nome }
+  }
+
   const { data, error } = await supabase.functions.invoke('wa-enviar', {
     body: {
-      conversaId: conversaId || undefined,
-      clienteId: clienteId || undefined,
-      numero: numero || undefined,
-      instancia: (conversaId ? '' : (instancia || numeroSelecionado)) || undefined,
+      ...destino,
       texto,
+      anexo: anexoEnviado,
       oportunidadeId: oportunidadeId || undefined,
       enviadoPor: usuarioAtual(),
     },

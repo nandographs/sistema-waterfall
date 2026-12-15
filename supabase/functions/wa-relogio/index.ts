@@ -23,7 +23,7 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { json, erro } from '../_compartilhado/evolution.ts'
 import { carregarInstancia, type Instancia } from '../_compartilhado/instancias.ts'
-import { enviarTexto } from '../_compartilhado/enviar.ts'
+import { enviarMensagem } from '../_compartilhado/enviar.ts'
 import { atrasadaDemais, finalDoNumero, MOTIVO_ATRASO } from '../_compartilhado/regras.js'
 
 const servico = createClient(
@@ -128,7 +128,7 @@ async function rodarAgendadas(inicio: number) {
       }
 
       // d. Enviar — o mesmo caminho do botão Enviar da tela.
-      const resultado = await enviarTexto({
+      const resultado = await enviarMensagem({
         banco: servico,
         instancia,
         numero: conversa.numero,

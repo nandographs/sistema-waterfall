@@ -5,13 +5,16 @@ import { rotuloRelativo, diaCurto, diaDoInstante, horaDoInstante } from '../lib/
 import { usuarioAtual } from '../lib/auth.js'
 import { Button, inputCls } from './ui.jsx'
 import { AvatarContato } from './Avatar.jsx'
-import { IconMais, IconCheck, IconFileText, IconClock, IconAlert, IconX } from './icons.jsx'
+import { IconMais, IconCheck, IconFileText, IconClock, IconAlert, IconX, IconClipe } from './icons.jsx'
+import { prepararAnexo } from '../lib/anexos.js'
+import { partesComLinks } from '../lib/links.js'
 import {
   carregarAgendadas, agendarMensagem, cancelarAgendada, assinarAgendadas,
 } from '../data/repository.js'
 import {
   proximaHoraCheia, paraCampoBrasilia, formatarBrasilia, validarAgendamento,
 } from '../../supabase/functions/_compartilhado/regras.js'
+import { LIMITE_ANEXOS, anexoDaLegenda, tamanhoLegivel } from '../../supabase/functions/_compartilhado/anexos.js'
 
 // Foto do contato na conversa. O desenho é o `AvatarContato` (compartilhado com
 // os cartões do funil e a ficha do cliente); aqui só traduzimos uma conversa
@@ -129,6 +132,21 @@ function Midia({ mensagem, saiu }) {
   )
 }
 
+// O texto da mensagem, com os endereços de site clicáveis.
+function TextoComLinks({ texto, saiu }) {
+  return partesComLinks(texto).map((parte, i) => (parte.url ? (
+    <a
+      key={i}
+      href={parte.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={`underline underline-offset-2 ${saiu ? '' : 'text-blue-600'}`}
+    >
+      {parte.texto}
+    </a>
+  ) : parte.texto))
+}
+
 function Balao({ mensagem }) {
   const saiu = mensagem.direcao === 'saida'
 
@@ -158,7 +176,7 @@ function Balao({ mensagem }) {
         {/* Na mídia o texto é a legenda, e vem depois dela — como no WhatsApp. */}
         {mensagem.texto && (
           <p className={`text-sm leading-relaxed whitespace-pre-wrap break-words ${temMidia ? 'mt-1' : ''}`}>
-            {mensagem.texto}
+            <TextoComLinks texto={mensagem.texto} saiu={saiu} />
           </p>
         )}
         {/* Enquete, localização, contato: coisas que o sistema ainda não sabe
@@ -233,10 +251,55 @@ function ListaDeAgendadas({ agendadas, onCancelar, cancelando }) {
   )
 }
 
+// Os arquivos escolhidos que ainda não saíram, acima do campo de texto. Cada um
+// some daqui quando sai; o que falhar fica, para tentar de novo.
+function BandejaDeAnexos({ anexos, onRemover, travada }) {
+  if (!anexos.length) return null
+  return (
+    <ul className="flex max-h-40 flex-wrap gap-2 overflow-y-auto" aria-label="Arquivos para enviar">
+      {anexos.map((a) => (
+        <li
+          key={a.id}
+          className="flex w-full items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-100 p-1.5 sm:w-64"
+        >
+          {a.tipo === 'imagem' && (
+            <img src={a.previa} alt="" className="h-11 w-11 shrink-0 rounded-lg object-cover" />
+          )}
+          {a.tipo === 'video' && (
+            <video src={a.previa} muted playsInline preload="metadata" className="h-11 w-11 shrink-0 rounded-lg object-cover" />
+          )}
+          {!a.previa && (
+            <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-slate-200 text-slate-600">
+              <IconFileText size={18} />
+            </span>
+          )}
+          <div className="min-w-0 flex-1 text-xs">
+            <p className="truncate font-semibold text-slate-800" title={a.nome}>{a.nome}</p>
+            <p className="truncate text-slate-500">
+              {a.tipo === 'audio' ? 'Vai como nota de voz' : NOME_DA_MIDIA[a.tipo]}
+              {' · '}<span className="tnum">{tamanhoLegivel(a.arquivo.size)}</span>
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onRemover(a)}
+            disabled={travada}
+            aria-label={`Tirar ${a.nome}`}
+            title="Tirar"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200 cursor-pointer disabled:opacity-40"
+          >
+            <IconX size={16} />
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 // Painel de conversa: o histórico e o campo de envio.
 //
 // Ele não sabe de onde vieram as mensagens — recebe a lista pronta e devolve o
-// texto digitado em `onEnviar`. É por isso que a mesma peça serve para a prévia
+// texto digitado em `onEnviar(texto, anexo)`, que responde se saiu. É por isso que a mesma peça serve para a prévia
 // com dados fictícios de hoje e, depois, para a conversa real vinda do banco.
 export default function ConversaWhatsApp({ conversa, onEnviar, aviso }) {
   const [texto, setTexto] = useState('')
@@ -328,6 +391,101 @@ export default function ConversaWhatsApp({ conversa, onEnviar, aviso }) {
     fimRef.current?.scrollIntoView({ block: 'end' })
   }, [conversa?.id, mensagens.length])
 
+  // ---- Anexos ----
+  const arquivoRef = useRef(null)
+  const [anexos, setAnexos] = useState([])
+  const [preparando, setPreparando] = useState(false)
+  const [enviandoAnexos, setEnviandoAnexos] = useState(false)
+  // O estado só vale na próxima renderização; dois cliques colados passariam os
+  // dois, e o cliente receberia o arquivo em dobro. A ref trava na hora.
+  const enviandoRef = useRef(false)
+  const [erroAnexo, setErroAnexo] = useState('')
+
+  // Trocar de conversa esvazia a bandeja. Sem isto, o arquivo escolhido para um
+  // cliente iria para o próximo que fosse aberto.
+  const idAtual = conversa?.id ?? null
+  const idRef = useRef(idAtual)
+  idRef.current = idAtual
+  const anexosRef = useRef(anexos)
+  anexosRef.current = anexos
+  useEffect(() => () => {
+    anexosRef.current.forEach((a) => a.previa && URL.revokeObjectURL(a.previa))
+    setAnexos([])
+    setErroAnexo('')
+  }, [idAtual])
+
+  function escolherArquivo(aceita, e) {
+    e.currentTarget.closest('details')?.removeAttribute('open')
+    arquivoRef.current.accept = aceita
+    arquivoRef.current.click()
+  }
+
+  async function adicionar(arquivos) {
+    if (!arquivos.length || enviandoAnexos) return
+    if (agendando) {
+      setErroAnexo('Só texto pode ser agendado. Feche o agendamento para enviar arquivos.')
+      return
+    }
+    const cabem = arquivos.slice(0, LIMITE_ANEXOS - anexos.length)
+    const avisos = cabem.length < arquivos.length ? [`São no máximo ${LIMITE_ANEXOS} arquivos por vez.`] : []
+    const daConversa = idAtual
+    setErroAnexo('')
+    setPreparando(true)
+    for (const arquivo of cabem) {
+      try {
+        const pronto = await prepararAnexo(arquivo)
+        // Encolher a foto leva um instante: se a conversa mudou nesse meio, para.
+        if (idRef.current !== daConversa) {
+          if (pronto.previa) URL.revokeObjectURL(pronto.previa)
+          break
+        }
+        setAnexos((lista) => [...lista, pronto])
+      } catch (falha) {
+        avisos.push(falha.message)
+      }
+    }
+    setPreparando(false)
+    if (idRef.current !== daConversa) return
+    setErroAnexo(avisos.join(' '))
+    campoRef.current?.focus()
+  }
+
+  function tirar(anexo) {
+    if (anexo.previa) URL.revokeObjectURL(anexo.previa)
+    setAnexos((lista) => lista.filter((a) => a.id !== anexo.id))
+  }
+
+  // Um arquivo por mensagem, em ordem, com o texto de legenda no primeiro que
+  // aceita. Para no primeiro que falhar: o que sobrou continua na bandeja.
+  async function enviarAnexos() {
+    if (enviandoRef.current) return
+    enviandoRef.current = true
+    const limpo = texto.trim()
+    const comLegenda = anexoDaLegenda(anexos, limpo)
+    setEnviandoAnexos(true)
+    setErroAnexo('')
+    try {
+      for (const [i, anexo] of anexos.entries()) {
+        const saiu = await onEnviar(i === comLegenda ? limpo : '', anexo)
+        if (!saiu) return
+        tirar(anexo)
+        if (i === comLegenda) setTexto('')
+      }
+      if (limpo && comLegenda === -1 && await onEnviar(limpo)) setTexto('')
+    } finally {
+      enviandoRef.current = false
+      setEnviandoAnexos(false)
+    }
+  }
+
+  // Ctrl+V de um print ou de um arquivo copiado.
+  function aoColar(e) {
+    const arquivos = [...e.clipboardData.files]
+    if (!arquivos.length) return
+    e.preventDefault()
+    adicionar(arquivos)
+  }
+
   function usarModelo(modelo, e) {
     e.currentTarget.closest('details')?.removeAttribute('open')
     setTexto(
@@ -344,6 +502,11 @@ export default function ConversaWhatsApp({ conversa, onEnviar, aviso }) {
     // Com a linha de data aberta, Enter e o botão AGENDAM em vez de enviar.
     if (agendando) {
       if (!salvando) agendar()
+      return
+    }
+    if (preparando || enviandoAnexos) return
+    if (anexos.length) {
+      enviarAnexos()
       return
     }
     const limpo = texto.trim()
@@ -425,7 +588,54 @@ export default function ConversaWhatsApp({ conversa, onEnviar, aviso }) {
           <p role="alert" className="text-xs font-semibold text-red-600">{erroAgenda}</p>
         )}
 
-        <div className="flex items-end gap-2">
+        <BandejaDeAnexos anexos={anexos} onRemover={tirar} travada={enviandoAnexos} />
+        {preparando && <p className="text-[11px] font-semibold text-slate-500">Preparando o arquivo…</p>}
+        {erroAnexo && (
+          <p role="alert" className="text-xs font-semibold text-red-600">{erroAnexo}</p>
+        )}
+
+        <input
+          ref={arquivoRef}
+          type="file"
+          multiple
+          hidden
+          aria-label="Arquivos para enviar"
+          onChange={(e) => {
+            const arquivos = [...e.target.files]
+            // Limpa para o mesmo arquivo poder ser escolhido de novo.
+            e.target.value = ''
+            adicionar(arquivos)
+          }}
+        />
+
+        {/* No celular o campo ocupa a linha de cima inteira: com quatro botões ao
+            lado, sobrariam poucas letras de largura para escrever. */}
+        <div className="flex flex-wrap items-end gap-2 sm:flex-nowrap">
+          <details className="relative shrink-0">
+            <summary
+              aria-label="Anexar arquivo"
+              title="Anexar foto, vídeo ou documento"
+              className="list-none inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-xl border border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200 [&::-webkit-details-marker]:hidden"
+            >
+              <IconClipe size={18} />
+            </summary>
+            <div className="absolute bottom-full left-0 z-20 mb-2 w-60 rounded-2xl superficie-flutuante p-1.5">
+              {[
+                ['Foto ou vídeo', 'image/*,video/*'],
+                ['Documento ou áudio', ''],
+              ].map(([rotulo, aceita]) => (
+                <button
+                  key={rotulo}
+                  type="button"
+                  onClick={(e) => escolherArquivo(aceita, e)}
+                  className="flex min-h-11 w-full items-center rounded-lg px-3 text-left text-sm font-semibold text-slate-800 hover:bg-slate-200 cursor-pointer"
+                >
+                  {rotulo}
+                </button>
+              ))}
+            </div>
+          </details>
+
           <details className="relative shrink-0">
             <summary
               aria-label="Modelos de mensagem"
@@ -457,12 +667,14 @@ export default function ConversaWhatsApp({ conversa, onEnviar, aviso }) {
 
           <textarea
             ref={campoRef}
-            className={`${inputCls} resize-none`}
+            className={`${inputCls} order-first basis-full resize-none sm:order-none sm:basis-auto`}
             rows={2}
             value={texto}
             onChange={(e) => setTexto(e.target.value)}
             onKeyDown={aoTeclar}
-            placeholder="Escreva uma mensagem…"
+            onPaste={aoColar}
+            readOnly={enviandoAnexos}
+            placeholder={anexos.length ? 'Escreva uma legenda (opcional)…' : 'Escreva uma mensagem…'}
           />
 
           {conversaId && (
@@ -471,8 +683,9 @@ export default function ConversaWhatsApp({ conversa, onEnviar, aviso }) {
               onClick={alternarAgendar}
               aria-label="Agendar"
               aria-pressed={agendando}
-              title={agendando ? 'Voltar a enviar na hora' : 'Agendar para mais tarde'}
-              className={`inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl border ${
+              disabled={anexos.length > 0}
+              title={anexos.length ? 'Só texto pode ser agendado' : agendando ? 'Voltar a enviar na hora' : 'Agendar para mais tarde'}
+              className={`inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl border disabled:opacity-40 disabled:cursor-not-allowed ${
                 agendando
                   ? 'border-blue-500 bg-blue-500 text-[var(--btn-primary-fg)]'
                   : 'border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -482,8 +695,12 @@ export default function ConversaWhatsApp({ conversa, onEnviar, aviso }) {
             </button>
           )}
 
-          <Button type="submit" disabled={!texto.trim() || salvando} className="shrink-0">
-            {agendando ? (salvando ? 'Agendando…' : 'Agendar') : 'Enviar'}
+          <Button
+            type="submit"
+            disabled={(!texto.trim() && !anexos.length) || salvando || preparando || enviandoAnexos}
+            className="ml-auto shrink-0 sm:ml-0"
+          >
+            {agendando ? (salvando ? 'Agendando…' : 'Agendar') : enviandoAnexos ? 'Enviando…' : 'Enviar'}
           </Button>
         </div>
       </form>

@@ -1,4 +1,5 @@
-// O envio de um texto pelo WhatsApp: o mesmo caminho para todo mundo.
+// O envio pelo WhatsApp (texto, foto, vídeo, áudio, documento): o mesmo caminho
+// para todo mundo.
 //
 // Quem chama: `wa-enviar` (a pessoa apertou Enviar na tela) e o relógio
 // (`wa-relogio`: mensagens agendadas e, depois, campanhas). Antes, este código
@@ -16,6 +17,20 @@
 
 import { chamarEvolution } from './evolution.ts'
 import type { Instancia } from './instancias.ts'
+import { previaDe } from './conteudo.ts'
+import { TIPO_NA_EVOLUTION } from './anexos.js'
+
+// A Evolution baixa o arquivo, converte (áudio) e sobe para o WhatsApp antes de
+// responder. Os 20 s de um texto cortariam um vídeo no meio — e ele sairia
+// mesmo assim, com a tela dizendo que falhou.
+const LIMITE_ANEXO_MS = 120_000
+
+export type Anexo = {
+  tipo: 'imagem' | 'video' | 'audio' | 'documento'
+  caminho: string   // no bucket `whatsapp-midia`
+  nome: string      // o nome que aparece para quem recebe um documento
+  url: string       // endereço temporário, de onde a Evolution baixa
+}
 
 export type PedidoDeEnvio = {
   banco: any
@@ -23,7 +38,8 @@ export type PedidoDeEnvio = {
   numero: string               // E.164, já normalizado por quem chama
   conversaId?: string | null   // se já se sabe; senão, acha ou cria
   clienteId?: string | null    // só para a conversa nova nascer vinculada
-  texto: string
+  texto: string                // com anexo, é a legenda (pode ser vazia)
+  anexo?: Anexo | null
   oportunidadeId?: string | null
   enviadoPor?: string | null
   // Vazio = mandada por uma pessoa. 'agendada' e 'campanha' = saiu sozinha.
@@ -48,36 +64,56 @@ export function motivo(corpo: any): string {
   return typeof texto === 'string' ? texto : JSON.stringify(corpo)
 }
 
-export async function enviarTexto(pedido: PedidoDeEnvio): Promise<ResultadoDoEnvio> {
+// Acha a conversa deste número, ou abre uma.
+export async function garantirConversa(
+  { banco, instancia, numero, conversaId, clienteId }:
+  Pick<PedidoDeEnvio, 'banco' | 'instancia' | 'numero' | 'conversaId' | 'clienteId'>,
+): Promise<{ conversaId?: string; falha?: string }> {
+  if (conversaId) return { conversaId }
+
+  const { data: existente } = await banco
+    .from('conversas').select('id').eq('instancia', instancia.instancia).eq('numero', numero).maybeSingle()
+  if (existente) return { conversaId: existente.id }
+
+  const { data: criada, error } = await banco
+    .from('conversas')
+    .insert({ numero, cliente_id: clienteId ?? null, instancia: instancia.instancia })
+    .select('id').single()
+  if (error) return { falha: `não foi possível abrir a conversa: ${error.message}` }
+  return { conversaId: criada.id }
+}
+
+export async function enviarMensagem(pedido: PedidoDeEnvio): Promise<ResultadoDoEnvio> {
   const { banco, instancia, numero, texto } = pedido
-  let conversaId = pedido.conversaId ?? null
+  const anexo = pedido.anexo ?? null
 
   // 1. Garantir a conversa ANTES de enviar. Se a mensagem sair e a gravação
   // falhar, o cliente recebe algo que não está no seu histórico — o pior dos
   // dois mundos. Criando antes, o registro sempre existe.
-  if (!conversaId) {
-    const { data: existente } = await banco
-      .from('conversas').select('id').eq('instancia', instancia.instancia).eq('numero', numero).maybeSingle()
+  const { conversaId, falha } = await garantirConversa(pedido)
+  if (!conversaId) return { situacao: 'sem_conversa', detalhe: falha ?? 'não foi possível abrir a conversa' }
 
-    if (existente) {
-      conversaId = existente.id
-    } else {
-      const { data: criada, error: falha } = await banco
-        .from('conversas')
-        .insert({ numero, cliente_id: pedido.clienteId ?? null, instancia: instancia.instancia })
-        .select('id').single()
-      if (falha) return { situacao: 'sem_conversa', detalhe: `não foi possível abrir a conversa: ${falha.message}` }
-      conversaId = criada.id
-    }
-  }
-
-  // 2. Enviar. `POST /send/text` com { number, text } — a instância vem do
-  // token, não do caminho (ver evolution.ts).
-  const resposta = await chamarEvolution('/send/text', {
-    metodo: 'POST',
-    token: instancia.token,
-    corpo: { number: numero, text: texto },
-  })
+  // 2. Enviar. `POST /send/text` com { number, text }, ou `POST /send/media` com
+  // { number, url, type, caption, filename } — a instância vem do token, não do
+  // caminho (ver evolution.ts).
+  const resposta = anexo
+    ? await chamarEvolution('/send/media', {
+        metodo: 'POST',
+        token: instancia.token,
+        limiteMs: LIMITE_ANEXO_MS,
+        corpo: {
+          number: numero,
+          url: anexo.url,
+          type: TIPO_NA_EVOLUTION[anexo.tipo],
+          caption: texto,
+          filename: anexo.nome,
+        },
+      })
+    : await chamarEvolution('/send/text', {
+        metodo: 'POST',
+        token: instancia.token,
+        corpo: { number: numero, text: texto },
+      })
 
   // O id que a Evolution devolve é o mesmo que voltará pelo webhook. Gravá-lo
   // aqui é o que evita a mensagem aparecer duas vezes: quando o evento chegar,
@@ -92,14 +128,22 @@ export async function enviarTexto(pedido: PedidoDeEnvio): Promise<ResultadoDoEnv
     conversa_id: conversaId,
     wa_message_id: waId,
     direcao: 'saida',
-    tipo: 'texto',
+    tipo: anexo?.tipo ?? 'texto',
     texto,
+    midia_path: anexo?.caminho ?? null,
+    midia_nome: anexo?.nome ?? null,
     status: resposta.ok ? 'enviada' : 'falhou',
     // Guarda o motivo real da falha, e não um "erro ao enviar" genérico: sem
     // isso, descobrir que o número não existe no WhatsApp vira adivinhação.
     // A Evolution às vezes responde { error: '...' } sem `message` — String() de
     // um objeto gravava "[object Object]" e escondia justamente o motivo.
-    erro: resposta.ok ? null : motivo(resposta.corpo).slice(0, 500),
+    erro: resposta.ok
+      ? null
+      : anexo && resposta.status === 504
+        // Não respondeu a tempo não é "não saiu": sem este aviso, a pessoa manda
+        // de novo e o cliente recebe o mesmo vídeo duas vezes.
+        ? 'O WhatsApp demorou para confirmar. Confira no celular se o arquivo chegou antes de mandar de novo.'
+        : motivo(resposta.corpo).slice(0, 500),
     oportunidade_id: pedido.oportunidadeId ?? null,
     enviado_por: pedido.enviadoPor ?? null,
     automacao: pedido.automacao ?? null,
@@ -121,6 +165,9 @@ export async function enviarTexto(pedido: PedidoDeEnvio): Promise<ResultadoDoEnv
         enviado_por: registro.enviado_por,
         oportunidade_id: registro.oportunidade_id,
         automacao: registro.automacao,
+        // O webhook baixa a mídia do eco por conta própria. Já temos o arquivo:
+        // apontar para ele mostra a foto na hora, sem esperar esse download.
+        ...(anexo ? { midia_path: registro.midia_path, midia_nome: registro.midia_nome } : {}),
       })
       .eq('conversa_id', conversaId)
       .eq('wa_message_id', waId)
@@ -130,22 +177,22 @@ export async function enviarTexto(pedido: PedidoDeEnvio): Promise<ResultadoDoEnv
   }
 
   if (!resposta.ok) {
-    return { situacao: 'recusada', conversaId: conversaId!, mensagemId: mensagem?.id ?? null, detalhe: registro.erro ?? '' }
+    return { situacao: 'recusada', conversaId, mensagemId: mensagem?.id ?? null, detalhe: registro.erro ?? '' }
   }
 
   await banco.from('conversas').update({
     ultima_em: registro.ocorrido_em,
-    ultima_previa: texto.slice(0, 120),
+    ultima_previa: previaDe(texto, registro.tipo),
   }).eq('id', conversaId)
 
   if (falhaGravacao || !mensagem) {
     return {
       situacao: 'enviada_sem_registro',
-      conversaId: conversaId!,
+      conversaId,
       waMessageId: waId,
       detalhe: falhaGravacao?.message ?? 'sem retorno do banco',
     }
   }
 
-  return { situacao: 'enviada', conversaId: conversaId!, mensagemId: mensagem.id, waMessageId: waId }
+  return { situacao: 'enviada', conversaId, mensagemId: mensagem.id, waMessageId: waId }
 }
