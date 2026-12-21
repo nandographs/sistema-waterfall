@@ -223,6 +223,14 @@ export const IconMessage = (p) => (
   </Icon>
 )
 
+// Campanhas: o megafone (Lucide "megaphone").
+export const IconMegafone = (p) => (
+  <Icon {...p}>
+    <path d="m3 11 18-5v12L3 14v-3z" />
+    <path d="M11.6 16.8a3 3 0 1 1-5.8-1.6" />
+  </Icon>
+)
+
 export const IconMail = (p) => (
   <Icon {...p}>
     <rect x="2" y="4" width="20" height="16" rx="2" />

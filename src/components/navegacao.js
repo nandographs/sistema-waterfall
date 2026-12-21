@@ -1,6 +1,6 @@
 import {
   IconDashboard, IconUsers, IconDroplet, IconCalendar,
-  IconFileText, IconWallet, IconCheckSquare, IconFunil, IconMessage, IconUsersRound,
+  IconFileText, IconWallet, IconCheckSquare, IconFunil, IconMessage, IconUsersRound, IconMegafone,
 } from './icons.jsx'
 import { ehGestao } from '../lib/auth.js'
 
@@ -26,6 +26,8 @@ const TODOS_OS_LINKS = [
   // O WhatsApp é o número da Waterfall: só a gestão atende por ele.
   // Desde a migração 034 cada um tem o próprio número — o distribuidor vê o dele.
   { to: '/whatsapp', label: 'WhatsApp', Icon: IconMessage },
+  // A mesma mensagem para vários contatos, pelo número de quem cria.
+  { to: '/campanhas', label: 'Campanhas', Icon: IconMegafone },
   { to: '/vendas', label: 'Vendas', Icon: IconFileText },
   { to: '/financeiro', label: 'Financeiro', Icon: IconWallet, soGestao: true },
   { to: '/equipe', label: 'Equipe', Icon: IconUsersRound, soGestao: true },
@@ -52,5 +54,6 @@ export const noMais = () => linksDoMenu().filter((l) => !rotasDaBarra().includes
 // Título da tela atual, para a topbar.
 export function tituloDaRota(pathname) {
   if (pathname.startsWith('/clientes/')) return 'Cliente'
+  if (pathname.startsWith('/campanhas/')) return 'Campanha'
   return TODOS_OS_LINKS.find((l) => l.to === pathname)?.label ?? 'Waterfall'
 }

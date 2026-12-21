@@ -47,3 +47,8 @@ verify_jwt = true
 # functions/wa-relogio/index.ts e sql/037_relogio_pg_cron.sql.
 [functions.wa-relogio]
 verify_jwt = false
+
+# Campanhas (a mesma mensagem para vários contatos). Exige login: criar e
+# controlar uma campanha é usar o WhatsApp de um número. Quem envia é o relógio.
+[functions.wa-campanha]
+verify_jwt = true

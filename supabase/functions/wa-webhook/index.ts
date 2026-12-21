@@ -34,7 +34,12 @@
 //             Message: { conversation: "texto" } } }
 
 import { createClient } from 'jsr:@supabase/supabase-js@2'
-import { jidParaNumero, ehGrupo, ehStatus, ehLid, soDigitos, clienteTemNumero } from '../_compartilhado/telefone.ts'
+import { jidParaNumero, ehGrupo, ehStatus, ehLid, soDigitos, clienteTemNumero, variantesBR } from '../_compartilhado/telefone.ts'
+import { enviarMensagem } from '../_compartilhado/enviar.ts'
+import { finalDoNumero } from '../_compartilhado/regras.js'
+import {
+  CONFIRMACAO_SAIDA, JANELA_RESPOSTA_MS, JANELA_SAIDA_MS, ehPedidoDeSaida,
+} from '../_compartilhado/campanhas.js'
 import { sincronizarAvatar } from '../_compartilhado/avatar.ts'
 import { guardarMidiaDaMensagem, temMidia } from '../_compartilhado/midia.ts'
 import { textoDaMensagem, tipoDaMensagem, temConteudo, alteracaoDe, previaDe, desembrulhar } from '../_compartilhado/conteudo.ts'
@@ -265,6 +270,63 @@ async function temCartao(conversaId: string): Promise<boolean> {
 // A oportunidade nasce SEM `cliente_id` de propósito — ver o cabeçalho da
 // migração 011. O nome e o telefone ficam na própria negociação, para o cartão
 // ter identidade mesmo antes de existir cadastro.
+// ---- Campanhas (migração 038) ----
+//
+// Tudo pelo telefone, nas duas formas do celular (com e sem o nono dígito): a
+// campanha pode ter saído para "5546999990016" e a resposta voltar de
+// "554699990016".
+
+// Recebeu mensagem de campanha nos últimos 30 dias? Só então "cancelar" ou
+// "parar" são lidos como pedido de sair — ver JANELA_SAIDA_MS.
+async function recebeuCampanha(numero: string): Promise<boolean> {
+  const { data } = await supabase
+    .from('campanha_destinatarios')
+    .select('id')
+    .in('numero', variantesBR(numero))
+    .eq('status', 'enviada')
+    .gte('enviado_em', new Date(Date.now() - JANELA_SAIDA_MS).toISOString())
+    .limit(1)
+  return !!data?.length
+}
+
+// A primeira mensagem dele depois de uma campanha (até 7 dias) conta como resposta.
+async function marcarRespostaDeCampanha(numero: string, quando: string) {
+  const { error } = await supabase
+    .from('campanha_destinatarios')
+    .update({ respondido_em: quando })
+    .in('numero', variantesBR(numero))
+    .eq('status', 'enviada')
+    .is('respondido_em', null)
+    .gte('enviado_em', new Date(Date.now() - JANELA_RESPOSTA_MS).toISOString())
+  if (error) console.warn('campanha: não marcou a resposta —', error.message)
+}
+
+// Pediu SAIR: nunca mais recebe campanha, de número nenhum, e sai da fila das
+// campanhas que ainda não chegaram nele. A confirmação vai uma vez só.
+async function descadastrar(ctx: ContextoDoNumero, numero: string, conversaId: string) {
+  const { data: novo, error } = await supabase
+    .from('whatsapp_descadastros')
+    .upsert({ numero, instancia: ctx.instancia }, { onConflict: 'numero', ignoreDuplicates: true })
+    .select('numero')
+  if (error) {
+    console.error('campanha: não gravou o descadastro —', error.message)
+    return
+  }
+  await supabase
+    .from('campanha_destinatarios')
+    .update({ status: 'ignorado', erro: 'descadastrado' })
+    .in('numero', variantesBR(numero))
+    .eq('status', 'pendente')
+  console.log(`campanha: ${finalDoNumero(numero)} pediu para sair`)
+
+  if (!novo?.length) return // já estava descadastrado: não confirma de novo
+  const instancia = await carregarInstancia(supabase, ctx.instancia)
+  if (!instancia?.token) return
+  await enviarMensagem({
+    banco: supabase, instancia, numero, conversaId, texto: CONFIRMACAO_SAIDA, automacao: 'campanha',
+  })
+}
+
 async function abrirLead(
   ctx: ContextoDoNumero,
   { conversaId, numero, nome, texto }:
@@ -494,7 +556,9 @@ Deno.serve(async (req) => {
     //     houver negócio, e não a cada "bom dia";
     //   * `!daGente` — conversa que VOCÊ começou não é lead: você já sabe com
     //     quem está falando e por quê.
-    if (!clienteId && !daGente && !(await temCartao(conversaId))) {
+    //   * pedido de SAIR de quem recebeu campanha não é contato comercial.
+    const pedidoDeSaida = !daGente && ehPedidoDeSaida(texto) && await recebeuCampanha(numero)
+    if (!clienteId && !daGente && !pedidoDeSaida && !(await temCartao(conversaId))) {
       await abrirLead(ctx, { conversaId, numero, nome: info.PushName ?? '', texto })
     }
 
@@ -566,6 +630,13 @@ Deno.serve(async (req) => {
       atualizacao.nao_lidas = 0
     }
     await supabase.from('conversas').update(atualizacao).eq('id', conversaId)
+
+    // 5. Campanhas: quem respondeu, e quem pediu para sair. Depois de gravar a
+    // mensagem, para a reentrega (que volta antes, como duplicada) não repetir.
+    if (!daGente) {
+      await marcarRespostaDeCampanha(numero, ocorridoEm)
+      if (pedidoDeSaida) await descadastrar(ctx, numero, conversaId)
+    }
 
     return ok()
   } catch (falha) {

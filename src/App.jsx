@@ -9,6 +9,8 @@ import Agendamentos from './pages/Agendamentos.jsx'
 import Agenda from './pages/Agenda.jsx'
 import Funil from './pages/Funil.jsx'
 import WhatsApp from './pages/WhatsApp.jsx'
+import Campanhas from './pages/Campanhas.jsx'
+import CampanhaDetalhe from './pages/CampanhaDetalhe.jsx'
 import Vendas from './pages/Vendas.jsx'
 import Financeiro from './pages/Financeiro.jsx'
 import Equipe from './pages/Equipe.jsx'
@@ -101,6 +103,8 @@ function AppLayout({ onSair }) {
             <Route path="/agendamentos" element={<Agendamentos />} />
             <Route path="/crm" element={<Funil />} />
             <Route path="/whatsapp" element={<WhatsApp />} />
+            <Route path="/campanhas" element={<Campanhas />} />
+            <Route path="/campanhas/:id" element={<CampanhaDetalhe />} />
             <Route path="/vendas" element={<Vendas />} />
             <Route path="/financeiro" element={<SoGestao><Financeiro /></SoGestao>} />
             <Route path="/equipe" element={<SoGestao><Equipe /></SoGestao>} />

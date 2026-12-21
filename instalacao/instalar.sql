@@ -1923,6 +1923,145 @@ begin
   end if;
 end $$;
 
+-- ---- 038_campanhas ----
+do $$
+begin
+  if not exists (select 1 from pg_proc where proname = 'pegar_relogio') then
+    raise exception 'ABORTADO: falta o relógio. Rode sql/036_mensagens_agendadas.sql primeiro.';
+  end if;
+  if not exists (select 1 from pg_proc where proname = 'pode_usar_instancia') then
+    raise exception 'ABORTADO: falta pode_usar_instancia(). Rode sql/034_whatsapp_por_usuario.sql primeiro.';
+  end if;
+end $$;
+create table if not exists public.campanhas (
+  id                   uuid primary key default gen_random_uuid(),
+  nome                 text not null check (length(btrim(nome)) > 0 and length(nome) <= 120),
+  instancia            text not null,
+  status               text not null default 'rascunho'
+                       check (status in ('rascunho', 'enviando', 'pausada', 'concluida', 'cancelada')),
+  variacoes            jsonb not null default '[]'::jsonb
+                       check (jsonb_typeof(variacoes) = 'array' and jsonb_array_length(variacoes) <= 3),
+  midia_path           text,
+  midia_nome           text,
+  intervalo_min        integer not null default 30 check (intervalo_min between 30 and 3600),
+  intervalo_max        integer not null default 90 check (intervalo_max between 30 and 3600),
+  limite_diario        integer not null default 80 check (limite_diario between 1 and 1000),
+  so_horario_comercial boolean not null default true,
+  rodape_saida         boolean not null default true,
+  publico              jsonb not null default '{}'::jsonb,
+  consentimento_em     timestamptz,
+  proximo_envio_em     timestamptz,
+  motivo_pausa         text,
+  criado_por           uuid references auth.users(id) on delete set null,
+  iniciada_em          timestamptz,
+  concluida_em         timestamptz,
+  criado_em            timestamptz not null default now(),
+  atualizado_em        timestamptz not null default now(),
+  constraint campanhas_intervalo_ordem check (intervalo_max >= intervalo_min)
+);
+create index if not exists campanhas_fila_idx on public.campanhas (status, proximo_envio_em);
+create index if not exists campanhas_instancia_idx on public.campanhas (instancia);
+drop trigger if exists campanhas_atualizado_em on public.campanhas;
+create trigger campanhas_atualizado_em
+  before update on public.campanhas
+  for each row execute function public.tocar_atualizado_em();
+create table if not exists public.campanha_destinatarios (
+  id            uuid primary key default gen_random_uuid(),
+  campanha_id   uuid not null references public.campanhas(id) on delete cascade,
+  numero        text not null,
+  nome          text,
+  conversa_id   uuid references public.conversas(id) on delete set null,
+  cliente_id    uuid references public.clientes(id) on delete set null,
+  origem        text not null default 'conversa' check (origem in ('conversa', 'importado')),
+  status        text not null default 'pendente'
+                check (status in ('pendente', 'enviando', 'enviada', 'erro', 'ignorado')),
+  erro          text,
+  mensagem_id   uuid references public.mensagens(id) on delete set null,
+  enviado_em    timestamptz,
+  respondido_em timestamptz,
+  criado_em     timestamptz not null default now(),
+  atualizado_em timestamptz not null default now(),
+  unique (campanha_id, numero)
+);
+create index if not exists campanha_destinatarios_fila_idx
+  on public.campanha_destinatarios (campanha_id, status, criado_em);
+create index if not exists campanha_destinatarios_numero_idx
+  on public.campanha_destinatarios (numero, enviado_em);
+drop trigger if exists campanha_destinatarios_atualizado_em on public.campanha_destinatarios;
+create trigger campanha_destinatarios_atualizado_em
+  before update on public.campanha_destinatarios
+  for each row execute function public.tocar_atualizado_em();
+create table if not exists public.whatsapp_descadastros (
+  numero            text primary key,            -- E.164, como em conversas
+  descadastrado_em  timestamptz not null default now(),
+  instancia         text,                        -- por qual número pediu
+  campanha_id       uuid references public.campanhas(id) on delete set null
+);
+create or replace function public.pode_ver_campanha(alvo uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (select 1 from public.campanhas c
+                  where c.id = alvo and public.pode_usar_instancia(c.instancia))
+$$;
+revoke all on function public.pode_ver_campanha(uuid) from public, anon;
+grant execute on function public.pode_ver_campanha(uuid) to authenticated;
+alter table public.campanhas enable row level security;
+alter table public.campanha_destinatarios enable row level security;
+alter table public.whatsapp_descadastros enable row level security;
+drop policy if exists por_numero_ler on public.campanhas;
+create policy por_numero_ler on public.campanhas
+  for select to authenticated
+  using (public.pode_usar_instancia(instancia));
+drop policy if exists por_campanha_ler on public.campanha_destinatarios;
+create policy por_campanha_ler on public.campanha_destinatarios
+  for select to authenticated
+  using (public.pode_ver_campanha(campanha_id));
+drop policy if exists logados_ler on public.whatsapp_descadastros;
+create policy logados_ler on public.whatsapp_descadastros
+  for select to authenticated
+  using (true);
+revoke insert, update, delete on public.campanhas from anon, authenticated;
+revoke insert, update, delete on public.campanha_destinatarios from anon, authenticated;
+revoke insert, update, delete on public.whatsapp_descadastros from anon, authenticated;
+create or replace function public.midia_whatsapp_permitida(caminho text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select case split_part(caminho, '/', 1)
+    when 'mensagens' then
+      split_part(caminho, '/', 2) ~ '^[0-9a-f-]{36}$'
+      and public.pode_ver_conversa(split_part(caminho, '/', 2)::uuid)
+    when 'avatares' then
+      exists (select 1 from public.conversas c
+               where c.numero = split_part(caminho, '/', 2)
+                 and public.pode_usar_instancia(c.instancia))
+    when 'campanhas' then
+      split_part(caminho, '/', 2) ~ '^[0-9a-f-]{36}$'
+      and public.pode_ver_campanha(split_part(caminho, '/', 2)::uuid)
+    else public.eh_gestao()
+  end
+$$;
+do $$
+declare t text;
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    foreach t in array array['campanhas', 'campanha_destinatarios'] loop
+      if not exists (select 1 from pg_publication_tables
+                     where pubname = 'supabase_realtime'
+                       and schemaname = 'public' and tablename = t) then
+        execute format('alter publication supabase_realtime add table public.%I', t);
+      end if;
+    end loop;
+  end if;
+end $$;
+
 commit;
 
 notify pgrst, 'reload schema';
