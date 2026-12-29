@@ -9,6 +9,7 @@ import { supabase } from '../lib/supabaseClient.js'
 import { BUCKET_WHATSAPP } from '../lib/imagem.js'
 import { variantesBR } from '../lib/telefone.js'
 import { negocioAberto } from '../lib/funis.js'
+import { semTelefoneRepetido } from '../../supabase/functions/_compartilhado/campanhas.js'
 import { clientes, conversasRecentes, negociosDaConversa } from './repository.js'
 
 const snakeParaCamel = (s) => s.replace(/_([a-z])/g, (_, l) => l.toUpperCase())
@@ -154,10 +155,12 @@ export const nomeDaConversa = (c) => clientes.get(c.clienteId)?.nome || c.nomeWh
 //   funilId / etapa: só quem tem negócio naquele funil (e naquela etapa)
 //   dias:      conversou nos últimos N dias (vazio = qualquer época)
 // Ficam de fora: descadastrados, arquivadas e conversas sem telefone (LID).
+// Quem tem duas conversas (com e sem o nono dígito) entra uma vez só, pela mais
+// recente — `conversasRecentes` já vem nessa ordem.
 export function publicoDasConversas(instancia, filtros, descadastrados) {
   const { vinculo = 'todos', situacao = 'todas', funilId = '', etapa = '', dias = '' } = filtros
   const desde = Number(dias) > 0 ? Date.now() - Number(dias) * 24 * 60 * 60 * 1000 : null
-  return conversasRecentes({ instancia }).filter((c) => {
+  return semTelefoneRepetido(conversasRecentes({ instancia }).filter((c) => {
     if (!/^\d{12,13}$/.test(c.numero || '')) return false
     if (variantesBR(c.numero).some((v) => descadastrados?.has(v))) return false
     if (vinculo === 'clientes' && !c.clienteId) return false
@@ -169,7 +172,7 @@ export function publicoDasConversas(instancia, filtros, descadastrados) {
       if (funilId && !negocios.some((o) => o.funilId === funilId && (!etapa || o.etapa === etapa))) return false
     }
     return true
-  })
+  }))
 }
 
 // ---------------------------------------------------------------------------

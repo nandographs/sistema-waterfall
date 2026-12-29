@@ -26,7 +26,7 @@ import { paraE164, variantesBR, telefonesDoCliente } from '../_compartilhado/tel
 import { extensaoDe } from '../_compartilhado/anexos.js'
 import {
   LIMITE_LISTA, LIMITE_IMAGEM_BYTES, TIPOS_IMAGEM, TEXTO_INICIAL, PADRAO_RITMO,
-  normalizarTelefone, validarRitmo, validarVersoes, versoesValidas,
+  normalizarTelefone, semTelefoneRepetido, validarRitmo, validarVersoes, versoesValidas,
   podeEditarTexto, podeTrocarImagem, podeCancelar, podeExcluir,
 } from '../_compartilhado/campanhas.js'
 
@@ -113,24 +113,30 @@ async function criar(quem: Quem, corpo: any, comoUsuario: any) {
 
     // Com o token de quem pediu: o RLS garante que só entram conversas que a
     // pessoa enxerga, e o filtro, que são do número da campanha.
+    const achadas: any[] = []
     for (let i = 0; i < ids.length; i += 200) {
       const { data, error } = await comoUsuario
         .from('conversas')
-        .select('id, numero, cliente_id, nome_whatsapp, clientes(nome)')
+        .select('id, numero, cliente_id, nome_whatsapp, ultima_em, clientes(nome)')
         .eq('instancia', instancia.instancia)
         .in('id', ids.slice(i, i + 200))
       if (error) return erro(`não foi possível ler os contatos: ${error.message}`, 500)
-      for (const c of data ?? []) {
-        if (!/^\d{12,13}$/.test(c.numero ?? '')) { semNumero++; continue }
-        if (variantesBR(c.numero).some((v) => fora.has(v))) { jaDescadastrados++; continue }
-        linhas.push({
-          numero: c.numero,
-          nome: (c.clientes?.nome || c.nome_whatsapp || null)?.slice(0, 100) ?? null,
-          conversa_id: c.id,
-          cliente_id: c.cliente_id,
-          origem: 'conversa',
-        })
-      }
+      achadas.push(...(data ?? []))
+    }
+
+    // A mesma pessoa pode ter duas conversas, com e sem o nono dígito, e recebia
+    // a campanha em dobro. Fica a conversa mais recente.
+    achadas.sort((a, b) => String(b.ultima_em ?? '').localeCompare(String(a.ultima_em ?? '')))
+    for (const c of semTelefoneRepetido(achadas)) {
+      if (!/^\d{12,13}$/.test(c.numero ?? '')) { semNumero++; continue }
+      if (variantesBR(c.numero).some((v) => fora.has(v))) { jaDescadastrados++; continue }
+      linhas.push({
+        numero: c.numero,
+        nome: (c.clientes?.nome || c.nome_whatsapp || null)?.slice(0, 100) ?? null,
+        conversa_id: c.id,
+        cliente_id: c.cliente_id,
+        origem: 'conversa',
+      })
     }
   } else if (corpo?.origem === 'lista') {
     if (corpo?.consentimento !== true) {

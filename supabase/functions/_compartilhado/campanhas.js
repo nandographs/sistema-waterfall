@@ -154,6 +154,26 @@ export function normalizarTelefone(bruto) {
   return d
 }
 
+// O mesmo celular existe com e sem o nono dígito ("5546999990016" e
+// "554699990016"), e cada forma pode ter a sua conversa. A chave é igual nas
+// duas. Fixo não muda: 9 na frente de fixo é outro número.
+export function chaveDoTelefone(numero) {
+  const d = String(numero ?? '').replace(/\D/g, '')
+  return /^55\d{2}9[6-9]\d{7}$/.test(d) ? d.slice(0, 4) + d.slice(5) : d
+}
+
+// Uma linha por pessoa. Fica a primeira de cada telefone: quem chama ordena
+// antes, com a conversa mais recente na frente.
+export function semTelefoneRepetido(linhas) {
+  const vistos = new Set()
+  return linhas.filter((l) => {
+    const chave = chaveDoTelefone(l.numero)
+    if (vistos.has(chave)) return false
+    vistos.add(chave)
+    return true
+  })
+}
+
 // Lê a lista colada ou o CSV: separador vírgula, ponto e vírgula ou tab; com ou
 // sem cabeçalho. Acha sozinho as colunas: telefone é a que tem mais números
 // válidos; nome é a primeira outra com letras.
@@ -183,8 +203,9 @@ export function lerListaDeContatos(texto) {
       if (i > 0) invalidas++ // 1ª linha sem número = cabeçalho
       return
     }
-    if (vistos.has(telefone)) { repetidos++; return }
-    vistos.add(telefone)
+    const chave = chaveDoTelefone(telefone)
+    if (vistos.has(chave)) { repetidos++; return }
+    vistos.add(chave)
     const nome = colNome === undefined ? null : (c[colNome] ?? '').slice(0, 100) || null
     contatos.push({ telefone, nome })
   })

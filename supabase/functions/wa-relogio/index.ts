@@ -201,6 +201,23 @@ async function descadastrado(numero: string): Promise<boolean> {
   return !!data?.length
 }
 
+// Esta pessoa já foi atendida nesta campanha pela outra forma do número (com ou
+// sem o nono dígito)? O unique da tabela só pega o número idêntico. 'erro' conta:
+// num tempo esgotado a mensagem pode ter saído. Se a consulta falhar, lança —
+// sem saber, não envia.
+async function jaTentado(campanhaId: string, dest: { id: string; numero: string }): Promise<boolean> {
+  const { data, error } = await servico
+    .from('campanha_destinatarios')
+    .select('id')
+    .eq('campanha_id', campanhaId)
+    .in('numero', variantesBR(dest.numero))
+    .in('status', ['enviando', 'enviada', 'erro'])
+    .neq('id', dest.id)
+    .limit(1)
+  if (error) throw new Error(`não consegui conferir se o contato é repetido: ${error.message}`)
+  return !!data?.length
+}
+
 // Escolhe a campanha que pode enviar AGORA. Uma esperando o horário abrir ou o
 // limite do dia não trava as outras.
 async function escolherCampanha(agora: Date) {
@@ -288,6 +305,9 @@ async function rodarCampanhas() {
       return
     }
 
+    // Conferido antes de pegar: se a consulta falhar, ele continua na fila.
+    const repetido = await jaTentado(campanha.id, dest)
+
     // 4. Pegar ANTES de enviar: só segue quem mudou pendente → enviando. É o
     // que impede mandar duas vezes para a mesma pessoa.
     const { data: pego } = await servico
@@ -305,7 +325,9 @@ async function rodarCampanhas() {
         ? 'número inválido'
         : (await descadastrado(dest.numero))
           ? 'descadastrado'
-          : null
+          : repetido
+            ? 'contato repetido'
+            : null
     if (motivoPulo) {
       await marcarDestinatario(dest.id, { status: 'ignorado', erro: motivoPulo })
       if (!versao) return // sem texto, todos seriam pulados: espera alguém corrigir

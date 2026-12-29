@@ -8,7 +8,7 @@
 import {
   sortearVersao, versoesValidas, preencher, montarTexto, primeiroNome, proximoIntervalo,
   validarRitmo, validarVersoes, dentroDoHorarioComercial, inicioDoDia, normalizarTelefone,
-  lerListaDeContatos, ehPedidoDeSaida, RODAPE_SAIDA, TEXTO_INICIAL,
+  lerListaDeContatos, chaveDoTelefone, semTelefoneRepetido, ehPedidoDeSaida, RODAPE_SAIDA, TEXTO_INICIAL,
 } from '../supabase/functions/_compartilhado/campanhas.js'
 
 let falhas = 0
@@ -115,6 +115,17 @@ check(!ehPedidoDeSaida('vou sair agora, falo depois'), '"vou sair agora, falo de
 check(!ehPedidoDeSaida('Quero saber o preço'), 'pergunta comum não é pedido')
 check(!ehPedidoDeSaida(''), 'vazio')
 check(!ehPedidoDeSaida(null), 'null')
+
+console.log('--- a mesma pessoa uma vez só ---')
+eq(chaveDoTelefone('5546999990016'), chaveDoTelefone('554699990016'), 'com e sem o nono dígito: a mesma chave')
+check(chaveDoTelefone('554632200016') !== chaveDoTelefone('5546932200016'), 'fixo não casa com número de 9 na frente')
+eq(chaveDoTelefone('5546999990016') === chaveDoTelefone('5547999990016'), false, 'DDD diferente é outra pessoa')
+eq(semTelefoneRepetido([{ id: 1, numero: '554699990016' }, { id: 2, numero: '5546999990016' }, { id: 3, numero: '5546988880017' }])
+  .map((l) => l.id), [1, 3], 'duas conversas da mesma pessoa: fica a primeira')
+{
+  const r = lerListaDeContatos('(46) 99999-0016;Maria\n(46) 9999-0016;Maria')
+  eq([r.contatos.length, r.repetidos], [1, 1], 'lista importada: com e sem o 9 conta como repetido')
+}
 
 console.log(falhas ? `\n${falhas} FALHA(S)` : '\nTudo certo.')
 process.exit(falhas ? 1 : 0)
